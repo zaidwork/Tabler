@@ -1,0 +1,112 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-main: #120A04;
+  --bg-card: #1B0F06;
+  --bg-surface: #251408;
+  --border-card: #361E0D;
+  --border-focus: #D4A373;
+  --gold-primary: #D4A373;
+  --gold-dark: #8C6239;
+  --text-main: #F5EBE0;
+  --text-muted: #DDB892;
+  --success: #2E7D32;
+  --danger: #E07A5F;
+  --warning: #E9C46A;
+
+  /* iOS Safe Area & Header Metrics (iPhone 14 to 18 Dynamic Island Support) */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --header-height: calc(56px + env(safe-area-inset-top, 0px));
+}
+
+/* Safe Area Inset Utility Classes */
+.pt-safe {
+  padding-top: max(10px, env(safe-area-inset-top, 10px));
+}
+
+.pb-safe {
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 10px));
+}
+
+.px-safe {
+  padding-left: max(12px, env(safe-area-inset-left, 12px));
+  padding-right: max(12px, env(safe-area-inset-right, 12px));
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-color: var(--bg-main);
+  color: var(--text-main);
+  overflow-x: hidden;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--bg-main);
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-card);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gold-dark);
+}
+
+/* Glassmorphism & Glow Utilities */
+.glass-panel {
+  background: rgba(27, 15, 6, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1.5px solid var(--border-card);
+}
+
+.gold-glow {
+  box-shadow: 0 0 20px rgba(212, 163, 115, 0.15);
+}
+
+.gold-glow-strong {
+  box-shadow: 0 0 30px rgba(212, 163, 115, 0.35);
+}
+
+.success-glow {
+  box-shadow: 0 0 20px rgba(46, 125, 50, 0.25);
+}
+
+/* Button & Touch Animations */
+.touch-active:active {
+  transform: scale(0.96);
+  transition: transform 0.08s ease;
+}
+
+/* Pulse animation for occupied tables */
+@keyframes pulse-border {
+  0% { border-color: rgba(224, 122, 95, 0.4); }
+  50% { border-color: rgba(224, 122, 95, 1); }
+  100% { border-color: rgba(224, 122, 95, 0.4); }
+}
+
+.pulsing-table {
+  animation: pulse-border 2s infinite ease-in-out;
+}
