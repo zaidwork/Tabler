@@ -1207,6 +1207,73 @@
                                     </Grid>
                                 </Border>
 
+                                <!-- OTA System Auto-Update Card -->
+                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeWarmBrush}" BorderThickness="1.5">
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <materialDesign:PackIcon Kind="RocketLaunch" Width="20" Height="20" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="تحديثات النظام التلقائية (OTA)" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Border Grid.Column="1" Background="{StaticResource CoffeeDeepBrush}" CornerRadius="8" Padding="10,3" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding CurrentAppVersion}" FontSize="11.5" FontWeight="Bold" Foreground="White"/>
+                                            </Border>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding UpdateStatusMessage}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+
+                                        <!-- Release Notes Box (Visible when an update is available) -->
+                                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10"
+                                                BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1"
+                                                Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                            <StackPanel>
+                                                <TextBlock Text="ملاحظات الإصدار الجديد:" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,4"/>
+                                                <TextBlock Text="{Binding UpdateReleaseNotes}" FontSize="11.5" Foreground="{StaticResource CoffeeDarkTextBrush}" TextWrapping="Wrap" MaxHeight="110"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Download Progress Bar -->
+                                        <StackPanel Margin="0,0,0,10" Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                            <ProgressBar Value="{Binding DownloadProgressPercent}" Minimum="0" Maximum="100" Height="10" Foreground="{StaticResource SuccessBrush}" Background="{StaticResource CoffeeLightTanBrush}"/>
+                                        </StackPanel>
+
+                                        <!-- Action Buttons -->
+                                        <WrapPanel Orientation="Horizontal">
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0" Margin="0,0,8,6"
+                                                    Command="{Binding CheckForUpdatesCommand}" IsEnabled="{Binding CanCheckForUpdates}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="Update" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="البحث عن تحديثات" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="38" Padding="14,0" Margin="0,0,8,6"
+                                                    Command="{Binding DownloadAndInstallUpdateCommand}" IsEnabled="{Binding CanStartInstall}"
+                                                    Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="CloudDownload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="تنزيل وتثبيت التحديث الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="38" Padding="12,0" Margin="0,0,0,6"
+                                                    Command="{Binding CancelUpdateDownloadCommand}"
+                                                    Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="Close" Width="16" Height="16" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="إلغاء" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </WrapPanel>
+
+                                        <TextBlock Text="🛡️ آمن 100%: يتم أخذ نسخة احتياطية تلقائية وحفظ كافة الفواتير والمبيعات والإعدادات دون أي حذف." FontSize="10.5" Foreground="#2D6A4F" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Border>
+
                                 <!-- System Sound and Performance Settings Card -->
                                 <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="18" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
                                     <StackPanel>
@@ -1753,7 +1820,7 @@
                                                     <ColumnDefinition Width="Auto" MinWidth="85" />
                                                 </Grid.ColumnDefinitions>
                                                 <StackPanel Grid.Column="0" Margin="0,0,5,0">
-                                                    <TextBlock Text="كابتشينو دبل شوت" FontSize="{Binding ReceiptItemFontSize}" FontWeight="{Binding LiveReceiptFontWeight}" Foreground="Black" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="كابتشينو روما دبل" FontSize="{Binding ReceiptItemFontSize}" FontWeight="{Binding LiveReceiptFontWeight}" Foreground="Black" TextWrapping="Wrap"/>
                                                     <TextBlock Text="حليب شوفان, سكر وسط" FontSize="11" FontWeight="{Binding LiveReceiptFontWeight}" Foreground="Black" TextWrapping="Wrap" Margin="5,1,0,0">
                                                         <TextBlock.Style>
                                                             <Style TargetType="TextBlock">

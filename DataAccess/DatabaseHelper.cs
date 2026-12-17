@@ -12,7 +12,75 @@ namespace DoubleShoter.DataAccess
     public class DatabaseHelper
     {
         private static string DbPath => DoubleShoter.Helpers.AppPaths.DbPath;
-        private static string ConnectionString => $"Data Source={DbPath}";
+        private static string ConnectionString => $"Data Source={DbPath};Foreign Keys=True;Default Timeout=5";
+
+        private static SqliteConnection OpenConnection()
+        {
+            var connection = new SqliteConnection(ConnectionString);
+            connection.Open();
+            using (var pragmaCmd = new SqliteCommand("PRAGMA busy_timeout = 5000; PRAGMA synchronous = NORMAL; PRAGMA temp_store = MEMORY; PRAGMA cache_size = -4000;", connection))
+            {
+                pragmaCmd.ExecuteNonQuery();
+            }
+            return connection;
+        }
+
+        private static int? GetActiveShiftIdInternal(SqliteConnection connection, SqliteTransaction? transaction = null)
+        {
+            using var cmd = new SqliteCommand("SELECT id FROM shifts WHERE status = 'Open' ORDER BY id DESC LIMIT 1", connection, transaction);
+            var res = cmd.ExecuteScalar();
+            return (res != null && res != DBNull.Value) ? Convert.ToInt32(res) : (int?)null;
+        }
+
+        private static void DeductInventoryForItems(SqliteConnection connection, SqliteTransaction transaction, IEnumerable<OrderItem> items)
+        {
+            var itemList = items.Where(i => i.ProductId > 0 && i.Quantity > 0).ToList();
+            if (itemList.Count == 0) return;
+
+            var distinctIds = itemList.Select(i => i.ProductId).Distinct().ToList();
+            var recipesByProduct = new Dictionary<int, string>();
+
+            // Batch-load recipes in a single parameterized query (eliminates N+1 inside write transaction)
+            var paramNames = distinctIds.Select((_, idx) => $"@p{idx}").ToList();
+            using (var cmd = new SqliteCommand($"SELECT id, recipeJson FROM products WHERE id IN ({string.Join(",", paramNames)})", connection, transaction))
+            {
+                for (int i = 0; i < distinctIds.Count; i++)
+                    cmd.Parameters.AddWithValue(paramNames[i], distinctIds[i]);
+                using var reader = cmd.ExecuteReader();
+                while (reader.Read())
+                {
+                    recipesByProduct[reader.GetInt32(0)] = reader.IsDBNull(1) ? "{}" : reader.GetString(1);
+                }
+            }
+
+            // Aggregate total deduction per ingredientId
+            var deductions = new Dictionary<int, double>();
+            foreach (var item in itemList)
+            {
+                if (!recipesByProduct.TryGetValue(item.ProductId, out var recipeJson) || string.IsNullOrWhiteSpace(recipeJson))
+                    continue;
+                Dictionary<string, double>? recipe = null;
+                try { recipe = JsonSerializer.Deserialize<Dictionary<string, double>>(recipeJson); } catch { }
+                if (recipe == null) continue;
+
+                foreach (var kvp in recipe)
+                {
+                    if (int.TryParse(kvp.Key, out int ingredientId) && double.IsFinite(kvp.Value) && kvp.Value > 0)
+                    {
+                        double delta = kvp.Value * item.Quantity;
+                        deductions[ingredientId] = deductions.TryGetValue(ingredientId, out double cur) ? cur + delta : delta;
+                    }
+                }
+            }
+
+            foreach (var kvp in deductions)
+            {
+                using var cmd = new SqliteCommand("UPDATE inventory SET stockLevel = stockLevel - @deduction WHERE id = @id", connection, transaction);
+                cmd.Parameters.AddWithValue("@deduction", kvp.Value);
+                cmd.Parameters.AddWithValue("@id", kvp.Key);
+                cmd.ExecuteNonQuery();
+            }
+        }
 
         public static void InitializeDatabase()
         {
@@ -23,67 +91,18 @@ namespace DoubleShoter.DataAccess
                 Directory.CreateDirectory(dir);
             }
 
-            // Perform database self-healing check on startup
+            // Perform database self-healing check on startup (only on explicit SQLite corruption)
             PerformDatabaseSelfHealing();
 
-            // Run automatic daily backup before opening connections
+            // Run automatic daily backup using SQLite Online Backup API (WAL-safe)
             RunAutomaticBackup();
 
-            using (var connection = new SqliteConnection(ConnectionString))
+            using (var connection = OpenConnection())
             {
-                connection.Open();
-
-                // Enable WAL mode (Write-Ahead Logging), Memory-Mapped I/O (up to 256MB), auto-checkpoint and B-Tree optimizer for 2.5+ years stability
-                using (var pragmaCmd = new SqliteCommand("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA mmap_size=268435456; PRAGMA wal_autocheckpoint=1000; PRAGMA optimize;", connection))
+                // Enable WAL mode (Write-Ahead Logging), Memory-Mapped I/O (up to 256MB), auto-checkpoint
+                using (var pragmaCmd = new SqliteCommand("PRAGMA journal_mode=WAL; PRAGMA mmap_size=268435456; PRAGMA wal_autocheckpoint=1000;", connection))
                 {
                     pragmaCmd.ExecuteNonQuery();
-                }
-
-                // Optimize cache (4MB RAM) and temporary storage for low-spec Celeron J1900 with 4GB RAM
-                using (var cacheCmd = new SqliteCommand("PRAGMA cache_size = -4000; PRAGMA temp_store = MEMORY;", connection))
-                {
-                    cacheCmd.ExecuteNonQuery();
-                }
-
-
-
-                // Clean up any database rows with ID values exceeding 32-bit signed integer limits to prevent overflow crashes
-                using (var cleanupTransaction = connection.BeginTransaction())
-                {
-                    try
-                    {
-                        using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE currentOrderId > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-                        using (var cmd = new SqliteCommand("DELETE FROM debts WHERE orderId > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-                        using (var cmd = new SqliteCommand("DELETE FROM debt_payments WHERE id > 2147483647 OR shiftId > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-                        using (var cmd = new SqliteCommand("DELETE FROM orders WHERE id > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        using (var cmd = new SqliteCommand("DELETE FROM products WHERE id > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-                        using (var cmd = new SqliteCommand("DELETE FROM categories WHERE id > 2147483647;", connection, cleanupTransaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-                        cleanupTransaction.Commit();
-                    }
-                    catch (Exception exCleanup)
-                    {
-                        cleanupTransaction.Rollback();
-                        System.Diagnostics.Debug.WriteLine($"Failed to execute startup database cleanup: {exCleanup.Message}");
-                    }
                 }
 
                 // Check and configure auto_vacuum to INCREMENTAL
@@ -265,6 +284,21 @@ namespace DoubleShoter.DataAccess
                     CREATE INDEX IF NOT EXISTS idx_categories_isArchived ON categories(isArchived);
                     CREATE INDEX IF NOT EXISTS idx_audit_logs_createdAt ON audit_logs(createdAt);
                     CREATE INDEX IF NOT EXISTS idx_audit_logs_userId ON audit_logs(userId);
+                    CREATE INDEX IF NOT EXISTS idx_debt_payments_shiftId ON debt_payments(shiftId);
+                    CREATE INDEX IF NOT EXISTS idx_debts_debtorId_status ON debts(debtorId, status);
+
+                    CREATE TABLE IF NOT EXISTS app_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS debt_payment_allocations (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        paymentId INTEGER NOT NULL,
+                        debtId INTEGER NOT NULL,
+                        allocatedAmount REAL NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_dpa_paymentId ON debt_payment_allocations(paymentId);
                 ";
 
                 using (var command = new SqliteCommand(createTablesSql, connection))
@@ -272,7 +306,7 @@ namespace DoubleShoter.DataAccess
                     command.ExecuteNonQuery();
                 }
 
-                // Add imagePath and sizesJson columns if they do not exist
+                // Add imagePath, sizesJson, shiftId, and metadata columns if they do not exist
                 AddColumnIfNotExists(connection, "categories", "imagePath", "TEXT NULL");
                 AddColumnIfNotExists(connection, "products", "imagePath", "TEXT NULL");
                 AddColumnIfNotExists(connection, "products", "sizesJson", "TEXT NOT NULL DEFAULT '[]'");
@@ -280,16 +314,52 @@ namespace DoubleShoter.DataAccess
                 AddColumnIfNotExists(connection, "expenses", "quantity", "REAL DEFAULT 0");
                 AddColumnIfNotExists(connection, "orders", "discount", "REAL DEFAULT 0");
                 AddColumnIfNotExists(connection, "orders", "notes", "TEXT NULL");
+                AddColumnIfNotExists(connection, "orders", "shiftId", "INTEGER NULL");
                 AddColumnIfNotExists(connection, "shifts", "expectedCash", "REAL DEFAULT 0");
                 AddColumnIfNotExists(connection, "shifts", "shortageOverage", "REAL DEFAULT 0");
                 AddColumnIfNotExists(connection, "users", "rating", "REAL DEFAULT 5.0");
                 AddColumnIfNotExists(connection, "users", "evaluationNotes", "TEXT NULL");
 
-                // 2. Seed default data if empty
+                using (var shiftIdxCmd = new SqliteCommand("CREATE INDEX IF NOT EXISTS idx_orders_shiftId ON orders(shiftId);", connection))
+                {
+                    shiftIdxCmd.ExecuteNonQuery();
+                }
+
+                // Clean up any legacy database rows with ID values exceeding 32-bit signed integer limits (now safely AFTER tables exist)
+                using (var cleanupTransaction = connection.BeginTransaction())
+                {
+                    try
+                    {
+                        using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE currentOrderId > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        using (var cmd = new SqliteCommand("DELETE FROM debts WHERE orderId > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        using (var cmd = new SqliteCommand("DELETE FROM debt_payments WHERE id > 2147483647 OR shiftId > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        using (var cmd = new SqliteCommand("DELETE FROM orders WHERE id > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        using (var cmd = new SqliteCommand("DELETE FROM products WHERE id > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        using (var cmd = new SqliteCommand("DELETE FROM categories WHERE id > 2147483647;", connection, cleanupTransaction)) { cmd.ExecuteNonQuery(); }
+                        cleanupTransaction.Commit();
+                    }
+                    catch (Exception exCleanup)
+                    {
+                        cleanupTransaction.Rollback();
+                        System.Diagnostics.Debug.WriteLine($"Failed to execute startup database cleanup: {exCleanup.Message}");
+                    }
+                }
+
+                // 2. Seed default data ONLY if database is empty (fresh install)
                 SeedData(connection);
 
-                // Ensure Fridge Drinks Category and Products are seeded & positioned first
-                EnsureFridgeDrinksCategoryAndProducts(connection);
+                bool isProductsTableEmpty = false;
+                using (var prodCountCmd = new SqliteCommand("SELECT COUNT(*) FROM products;", connection))
+                {
+                    isProductsTableEmpty = Convert.ToInt64(prodCountCmd.ExecuteScalar() ?? 0L) == 0;
+                }
+                if (isProductsTableEmpty)
+                {
+                    ApplyRomaMenuFromJson(connection, overwriteExisting: false);
+                }
+
+                // One-time non-destructive printed-menu patch (runs ONCE per existing shop DB, never overwrites future Admin edits!)
+                ApplyPrintedMenuOneTimePatch(connection, wasFreshInstall: isProductsTableEmpty);
 
                 // Auto-migrate previous default admin name to Hussein
                 using (var updateAdminCmd = new SqliteCommand("UPDATE users SET username = 'حسين (مدير)' WHERE username = 'أحمد (مدير)';", connection))
@@ -297,31 +367,70 @@ namespace DoubleShoter.DataAccess
                     updateAdminCmd.ExecuteNonQuery();
                 }
 
-                // 3. One-time clean wipe of transactional data (orders, shifts, expenses) and reset table statuses
-                string flagPath = Path.Combine(dir ?? DoubleShoter.Helpers.AppPaths.AppDataFolder, "db_clean_wipe_v4.flag");
-                if (!File.Exists(flagPath))
+                // 3. Transactional Data Protection (Zero-Wipe Guarantee):
+                // All sales, orders, debts, shifts, and expenses are protected 100% from any automated wipe.
+
+                // 4. Ensure 31 tables exist (Table 1 to Table 31) in a single transaction
+                using (var tableTx = connection.BeginTransaction())
                 {
-                    using (var transaction = connection.BeginTransaction())
+                    for (int t = 1; t <= 31; t++)
                     {
-                        try
-                        {
-                            using (var cmd = new SqliteCommand("DELETE FROM debt_payments;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM debts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM debtors;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM expenses;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM orders;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM shifts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("DELETE FROM sqlite_sequence WHERE name IN ('orders', 'shifts', 'expenses', 'debt_payments', 'debts', 'debtors');", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                            transaction.Commit();
-                            File.WriteAllText(flagPath, $"Cleaned on {DateTime.Now}");
-                        }
-                        catch (Exception)
-                        {
-                            transaction.Rollback();
-                        }
+                        using var tableCmd = new SqliteCommand("INSERT OR IGNORE INTO tables (number, status) VALUES (@num, 'Free');", connection, tableTx);
+                        tableCmd.Parameters.AddWithValue("@num", t);
+                        tableCmd.ExecuteNonQuery();
                     }
+                    tableTx.Commit();
                 }
+            }
+        }
+
+        /// <summary>
+        /// Creates an immediate, atomic, WAL-safe SQLite Online Backup right before an OTA upgrade.
+        /// Never skips even if today's daily backup already exists, ensuring zero data loss.
+        /// </summary>
+        public static string? CreatePreUpdateBackup(string targetVersion)
+        {
+            try
+            {
+                if (!File.Exists(DbPath)) return null;
+
+                string backupsDir = Path.Combine(DoubleShoter.Helpers.AppPaths.AppDataFolder, "AutoBackups");
+                if (!Directory.Exists(backupsDir))
+                {
+                    Directory.CreateDirectory(backupsDir);
+                }
+
+                string safeVersion = new string((targetVersion ?? "next").Where(c => char.IsLetterOrDigit(c) || c == '.' || c == '_' || c == '-').ToArray());
+                if (string.IsNullOrWhiteSpace(safeVersion)) safeVersion = "next";
+
+                string stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+                string backupFilePath = Path.Combine(backupsDir, $"preupdate_v{safeVersion}_{stamp}.db");
+                string tempBackupPath = backupFilePath + ".tmp";
+
+                try
+                {
+                    if (File.Exists(tempBackupPath)) File.Delete(tempBackupPath);
+                    using (var source = new SqliteConnection($"Data Source={DbPath};Mode=ReadOnly;Pooling=False"))
+                    using (var destination = new SqliteConnection($"Data Source={tempBackupPath};Pooling=False"))
+                    {
+                        source.Open();
+                        destination.Open();
+                        source.BackupDatabase(destination);
+                    }
+                    File.Move(tempBackupPath, backupFilePath, true);
+                    System.Diagnostics.Debug.WriteLine($"Created pre-update WAL-safe backup: {backupFilePath}");
+                    return backupFilePath;
+                }
+                catch
+                {
+                    if (File.Exists(tempBackupPath)) { try { File.Delete(tempBackupPath); } catch { } }
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"CreatePreUpdateBackup failed: {ex.Message}");
+                throw;
             }
         }
 
@@ -335,16 +444,32 @@ namespace DoubleShoter.DataAccess
                     Directory.CreateDirectory(backupsDir);
                 }
 
-                string todayStr = DateTime.Now.ToString("yyyy_MM_dd");
+                string todayStr = DateTime.Now.ToString("yyyy_MM_dd", System.Globalization.CultureInfo.InvariantCulture);
                 string backupFileName = $"autobackup_{todayStr}.db";
                 string backupFilePath = Path.Combine(backupsDir, backupFileName);
 
-                // Check if backup has already been made today
+                // Check if backup has already been made today; use SQLite Online Backup API (WAL-safe, atomic)
                 if (!File.Exists(backupFilePath) && File.Exists(DbPath))
                 {
-                    // Copy database file
-                    File.Copy(DbPath, backupFilePath, true);
-                    System.Diagnostics.Debug.WriteLine($"Created daily backup: {backupFileName}");
+                    string tempBackupPath = backupFilePath + ".tmp";
+                    try
+                    {
+                        if (File.Exists(tempBackupPath)) File.Delete(tempBackupPath);
+                        using (var source = new SqliteConnection($"Data Source={DbPath};Mode=ReadOnly;Pooling=False"))
+                        using (var destination = new SqliteConnection($"Data Source={tempBackupPath};Pooling=False"))
+                        {
+                            source.Open();
+                            destination.Open();
+                            source.BackupDatabase(destination);
+                        }
+                        File.Move(tempBackupPath, backupFilePath, true);
+                        System.Diagnostics.Debug.WriteLine($"Created daily WAL-safe backup: {backupFileName}");
+                    }
+                    catch
+                    {
+                        if (File.Exists(tempBackupPath)) { try { File.Delete(tempBackupPath); } catch { } }
+                        throw;
+                    }
                 }
 
                 // Clean up backups older than 30 days
@@ -407,84 +532,88 @@ namespace DoubleShoter.DataAccess
             bool isCorrupt = false;
             try
             {
-                using (var connection = new SqliteConnection(ConnectionString))
+                using (var connection = new SqliteConnection($"Data Source={DbPath};Pooling=False"))
                 {
                     connection.Open();
                     using (var cmd = new SqliteCommand("PRAGMA integrity_check(1);", connection))
                     {
                         var result = cmd.ExecuteScalar()?.ToString();
-                        if (result != "ok")
+                        if (!string.Equals(result, "ok", StringComparison.OrdinalIgnoreCase))
                         {
                             isCorrupt = true;
                         }
                     }
                 }
             }
+            catch (SqliteException sqlEx) when (sqlEx.SqliteErrorCode == 11 || sqlEx.SqliteErrorCode == 26)
+            {
+                // Only SQLITE_CORRUPT (11) and SQLITE_NOTADB (26) indicate actual file corruption.
+                // Never treat transient SQLITE_BUSY / antivirus locks / IO errors as corruption!
+                System.Diagnostics.Debug.WriteLine($"Database explicitly corrupt (SQLite code {sqlEx.SqliteErrorCode}): {sqlEx.Message}");
+                isCorrupt = true;
+            }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"Integrity check failed with exception, database is likely corrupt: {ex.Message}");
-                isCorrupt = true;
+                System.Diagnostics.Debug.WriteLine($"Integrity check skipped due to non-corruption transient error: {ex.Message}");
+                return;
             }
 
             if (isCorrupt)
             {
                 try
                 {
-                    string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                    string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture);
                     string baseDir = Path.GetDirectoryName(DbPath) ?? AppPaths.AppDataFolder;
-                    string corruptBackupPath = Path.Combine(baseDir, $"OMERTA_Cafe_corrupt_{timestamp}.db");
-                    
-                    // Force garbage collection to release any locked file handles of SQLite
+                    string corruptBackupPath = Path.Combine(baseDir, $"ROMA_Cafe_corrupt_{timestamp}.db");
+
+                    // Clear SQLite connection pools before moving database files
+                    SqliteConnection.ClearAllPools();
                     GC.Collect();
                     GC.WaitForPendingFinalizers();
 
-                    // Rename main DB file
-                    if (File.Exists(DbPath))
-                    {
-                        File.Move(DbPath, corruptBackupPath);
-                    }
-
-                    // Delete WAL journal files to prevent corruption carry-over
-                    string walPath = DbPath + "-wal";
-                    string shmPath = DbPath + "-shm";
-                    if (File.Exists(walPath)) File.Delete(walPath);
-                    if (File.Exists(shmPath)) File.Delete(shmPath);
-
-                    // Find latest automatic backup
+                    // Find latest VERIFIED healthy automatic backup BEFORE touching main DB
                     string backupsDir = Path.Combine(AppPaths.AppDataFolder, "AutoBackups");
+                    FileInfo? verifiedBackup = null;
                     if (Directory.Exists(backupsDir))
                     {
-                        var dirInfo = new DirectoryInfo(backupsDir);
-                        var backupFiles = dirInfo.GetFiles("autobackup_*.db");
-                        
-                        FileInfo? latestBackup = null;
-                        DateTime latestDate = DateTime.MinValue;
+                        var backupFiles = new DirectoryInfo(backupsDir)
+                            .GetFiles("autobackup_*.db")
+                            .OrderByDescending(f => f.Name, StringComparer.OrdinalIgnoreCase);
 
                         foreach (var file in backupFiles)
                         {
-                            string datePart = file.Name.Replace("autobackup_", "").Replace(".db", "");
-                            if (DateTime.TryParseExact(datePart, "yyyy_MM_dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out DateTime bkpDate))
+                            try
                             {
-                                if (bkpDate > latestDate)
+                                using var testConn = new SqliteConnection($"Data Source={file.FullName};Mode=ReadOnly;Pooling=False");
+                                testConn.Open();
+                                using var testCmd = new SqliteCommand("PRAGMA integrity_check(1);", testConn);
+                                if (string.Equals(testCmd.ExecuteScalar()?.ToString(), "ok", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    latestDate = bkpDate;
-                                    latestBackup = file;
+                                    verifiedBackup = file;
+                                    break;
                                 }
                             }
+                            catch { }
                         }
+                    }
 
-                        if (latestBackup != null)
-                        {
-                            File.Copy(latestBackup.FullName, DbPath, true);
-                            
-                            // Log to crash log
-                            string logPath = DoubleShoter.Helpers.AppPaths.LogPath;
-                            string logText = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] DATABASE SELF-HEALING ACTIVATED\n" +
-                                             $"Main database was corrupt. Backed up corrupt file to: {corruptBackupPath}\n" +
-                                             $"Successfully restored healthy database from backup: {latestBackup.Name}\n" +
-                                             new string('=', 80) + "\n";
-                            try { File.AppendAllText(logPath, logText); } catch { }
-                        }
+                    // Preserve corrupt DB AND its -wal/-shm files (never permanently delete WAL before backup)
+                    if (File.Exists(DbPath)) File.Move(DbPath, corruptBackupPath);
+                    string walPath = DbPath + "-wal";
+                    string shmPath = DbPath + "-shm";
+                    if (File.Exists(walPath)) File.Move(walPath, corruptBackupPath + "-wal");
+                    if (File.Exists(shmPath)) File.Move(shmPath, corruptBackupPath + "-shm");
+
+                    if (verifiedBackup != null)
+                    {
+                        File.Copy(verifiedBackup.FullName, DbPath, true);
+
+                        string logPath = DoubleShoter.Helpers.AppPaths.LogPath;
+                        string logText = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] DATABASE SELF-HEALING ACTIVATED\n" +
+                                         $"Main database was corrupt. Preserved corrupt files at: {corruptBackupPath}\n" +
+                                         $"Successfully restored verified healthy database from backup: {verifiedBackup.Name}\n" +
+                                         new string('=', 80) + "\n";
+                        try { File.AppendAllText(logPath, logText); } catch { }
                     }
                 }
                 catch (Exception exRecovery)
@@ -585,20 +714,6 @@ namespace DoubleShoter.DataAccess
                     insertUser.ExecuteNonQuery();
                 }
 
-                using (var insertCategories = new SqliteCommand(@"
-                    INSERT INTO categories (id, nameAr, icon) VALUES 
-                    (1, '☕ مشروبات ساخنة', 'Coffee'),
-                    (2, '🧊 المشروبات الباردة (القهوة والآيس)', 'GlassWater'),
-                    (3, '🥤 ميلك شيك', 'GlassWater'),
-                    (4, '🍃 الموهيتو', 'GlassWater'),
-                    (5, '🥤 مشروبات باردة منوعة ومشروبات طاقة', 'GlassWater'),
-                    (6, '🍊 المشروبات الطبيعية (موسمية)', 'GlassWater'),
-                    (7, '🍰 الحلويات', 'Cake'),
-                    (8, '💨 منيو الأراجيل', 'Flame');", connection))
-                {
-                    insertCategories.ExecuteNonQuery();
-                }
-
                 using (var insertInventory = new SqliteCommand(@"
                     INSERT INTO inventory (nameAr, stockLevel, unit, minStockLevel) VALUES 
                     ('حبوب القهوة', 5000, 'Grams', 500),
@@ -608,387 +723,382 @@ namespace DoubleShoter.DataAccess
                     insertInventory.ExecuteNonQuery();
                 }
 
-                using (var insertProducts = new SqliteCommand(@"
-                    INSERT INTO products (id, nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson) VALUES
-                    (1, 'أمريكانو', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRtmm0eYMJ5qXD8Id0a410rcGSYBn96Om7HUXzdpAik5cFFGHGvNkhbM-8&s=10', '[]'),
-                    (2, 'نسكافيه', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://upload.wikimedia.org/wikipedia/commons/2/2f/Nescaf%C3%A8_instant_coffee%2C_2019-%2801%29.jpg', '[]'),
-                    (3, 'كابتشينو', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS2wFmecyGTmbOmqolfiLar0X6dazFpDhkRbC37fI7WRhtK8a-GRPNDQ_0&s=10', '[]'),
-                    (4, 'شوكو', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ytimg.com/vi/q6TAsQ5zbVI/maxresdefault.jpg', '[]'),
-                    (5, 'هافوخ', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://yalamenus.com/menus/api/files/16770095618567041.png', '[]'),
-                    (6, 'كافيه لاتيه', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR8wqAInos73_MbcgPNW2bcuuw6xwIDc07iYOpGQwmlHyfc_IIBVD0EL08&s=10', '[]'),
-                    (7, 'فرنش بندق', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://modo3.com/thumbs/fit630x300/97433/1467459419/%D8%B7%D8%B1%D9%8A%D9%82%D8%A9_%D8%A7%D9%84%D9%82%D9%87%D9%88%D8%A9_%D8%A7%D9%84%D9%81%D8%B1%D9%86%D8%B3%D9%8A%D8%A9_%D8%A8%D8%A7%D9%84%D8%A8%D9%86%D8%AF%D9%82.jpg', '[]'),
-                    (8, 'هوت شوكولاتة', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://s7d1.scene7.com/is/image/mcdonalds/mcd-Hot-Chocolate-uae-1223:nutrition-calculator-tile?wid=822&hei=822&dpr=off', '[]'),
-                    (9, 'هوت نوتيلا', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQfD2rgVXwFSDNoCpXsAootbTOoID7_32dTGqcLd6xvePz2_eufdmi4Drk&s=10', '[]'),
-                    (10, 'هوت بستاشيو', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS04QPetB9HwB517Pg-e3W2rkFoMO998_BvT1tX_HDTqNUMlur2FCQu6Vlf&s=10', '[]'),
-                    (11, 'موكا', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSsfD0rZRIZDDGGyV9wOxutglx_xSQphrVGxIx_kasD0VZVO28DIvvUMI2Q&s=10', '[]'),
-                    (12, 'قهوة عربية', 1, 7.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQLRr_JCG25-fXsolS3aRZmYbVsjVCG6QNivU-mVwNX-d3sn0XP3MU1Rpz4&s=10', '[]'),
-                    (13, 'شاي', 1, 5.00, 'Pieces', '[]', 0, '{}', 'https://awany.sa/wp-content/uploads/2024/02/%D9%83%D8%A7%D8%B3-%D8%B4%D8%A7%D9%8A-%D8%B4%D9%81%D8%A7%D9%81.webp', '[]'),
-                    (14, 'آيس كوفي', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://cdn.shopify.com/s/files/1/0642/0158/8951/files/e577860a00c021fbf86360f956588847_480x480.webp?v=1732791723', '[]'),
-                    (15, 'آيس كوفي زيرو', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQjClKzgzdRYSDT54tjA-tMfRUlAYlMcPRGjtFzPm0-6Tz5ItmSc25NYPuf&s=10', '[]'),
-                    (16, 'آيس أمريكانو', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcT2cxX86--mVBtRADFDST27L8EqllLxO19g-rMpJOXIU-sD90Z3p0gR6Ac8&s=10', '[]'),
-                    (17, 'آيس لاتيه', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRhyQcmAMv-pXh7r_4oVvo7ZJOF-EBxmYRpama4xjMXwQ&s=10', '[]'),
-                    (18, 'آيس كراميل لاتيه', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSxE9GjUMSCoMwvQ-bsLQru8GjokM17yH96UoVmBzJIGlrYQuFvpPCFZuTF&s=10', '[]'),
-                    (19, 'آيس فانيلا لاتيه', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTCMgROLzrLdEg-05yzLHZz0ZWtzpB5uM6f77sNep6LFA&s=10', '[]'),
-                    (20, 'آيس موكا', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTTSoevcwohf37zBHKrmfyHMLUB0XWHXqZJpB6zqMDOMd-gPzpc7qIF6L6f&s=10', '[]'),
-                    (21, 'آيس سبانيش لاتيه', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTeI1lV5-KfAwNFWI_WAXOX4uvKU-ajSXrb0pmCKov4Tg&s=10', '[]'),
-                    (22, 'آيس تي خوخ', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRSToLz9Y8KIfhKoo_kmnQ3xgam2ygq323nxnpxsbQZoeoxnIT81jT--Ng&s=10', '[]'),
-                    (23, 'ميلك شيك نوتيلا', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTTtHXuHgNXqT2YL48fT6ISBB4m7yyqvaSi2fwJ1X9S_CDFseRNoCCz3FNU&s=10', '[]'),
-                    (24, 'ميلك شيك لوتس', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTXlYwC9NP1t5vQ9hEepQdnrSi5ngK_kgeqtAFBt90czg7Q0nBJaJr-3lNp&s=10', '[]'),
-                    (25, 'ميلك شيك بستاشيو', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSoVSNSR8n3VSEjPLd2qseqXEpfMEoVwWp2n80YFd_UGKxRpTp6vsT3dLA&s=10', '[]'),
-                    (26, 'ميلك شيك كيندر', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQnE96eE8zxeXe8gqw2r48IOGqlbD2lkUuGq8y3lKuu0Dxgwi9VoSKqNYE&s=10', '[]'),
-                    (27, 'ميلك شيك أوريو', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://hanakoleah.com/wp-content/uploads/2025/08/%D9%85%D9%8A%D9%84%D9%83-%D8%B4%D9%8A%D9%83-%D8%A7%D9%88%D8%B1%D9%8A%D9%883.000.jpg', '[]'),
-                    (28, 'ميلك شيك فراولة', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://hanakoleah.com/wp-content/uploads/2025/08/%D9%81%D8%B1%D8%A7%D9%88%D9%84%D8%A9.jpg', '[]'),
-                    (29, 'ميلك شيك فانيلا', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSNGXotAcZDNR21q7ORYlSrLsdAz8D9G4RbekCQEOCPtVsDrsvbO_PdAQnJ&s=10', '[]'),
-                    (30, 'ميلك شيك بلو بيري', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQO883hjrm0pApkD-XGD-JMpcrOxW6HOHx9vII6NaWkmOFfaUWaqGNJnn-g&s=10', '[]'),
-                    (31, 'ميلك شيك كورنيتو', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRg9aVvsSvI4Dj6Sh1i9cKNxdfDESLrUXYUotHm9P9V3TsEkrPbdzHeCu4&s=10', '[]'),
-                    (32, 'ميلك شيك Saw', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://www.justfood.tv/UserFiles/justfood_milkshake.jpg', '[]'),
-                    (33, 'موهيتو بلو بيري', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRdJlPvsTUAyayX6siyB9tOutj538J9tLn801a0eLXQk4Z1N09Ke5KmhLOK&s=10', '[]'),
-                    (34, 'موهيتو أناناس', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRJUFQgn3gdH_j6rsFgzXPEpvCapTmVrpfOKHU_hMP7oTJGMm9ACEYIE7E&s=10', '[]'),
-                    (35, 'موهيتو مانجا', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS8alYBQImA6ky7SLCgFxmoWI1wr6d6OEXXUrAZOeHZA1fI8FnDNb4vLkU&s=10', '[]'),
-                    (36, 'موهيتو ليتشي', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTFQRIKWO2CH8f40jjNDehynvCfYF76Q2PNEqHcqFET9hyD0TW-qRevcOw&s=10', '[]'),
-                    (37, 'موهيتو بطيخ', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSiJ59_KLiZVo0fbVAGggYBy5Id9jn2YSWNlsijax4QaSEPfwX4aStStrdm&s=10', '[]'),
-                    (38, 'موهيتو كيوى', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ0mYmuOZzDc3-0erxJo_bv7btQjkLIaHuw89uqB7C3cJkhYVwx7rNjuhU&s=10', '[]'),
-                    (39, 'موهيتو تفاح أخضر', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSbMFLRmqR0JwPwEJS9cPqNXVQWMvbuL0TW5_QaB7N1keRbYQ5Flc9LsjM&s=10', '[]'),
-                    (40, 'موهيتو حوامض', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTvLGgZZrVU_9N5VayIiy-wWF7hBenUdpYNLY6-f4ZNCdKhbOchwkT9Cm6W&s=10', '[]'),
-                    (41, 'موهيتو (Saw)', 4, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRcfZVuBGoFjPXq3obnfrBBOg-cMaLLbpP42JleksO5F_9ZGC1cPT7eFEUl&s=10', '[]'),
-                    (42, 'XL / XL ten', 5, 7.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRWc_7nDbka3zz5NTmCaS06ihW0NOoP_7dDtriMFDDHewIIX4Tiss3o51I&s=10', '[]'),
-                    (43, 'Blue / Blue day', 5, 5.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRdGsYhreoO700qzFtauorPAVph0k9KASTraPbtMumnLQDZiLYFIW2NCYM&s=10', '[]'),
-                    (44, 'بفاريا', 5, 5.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSgmyJEJDW-v0IYFmY9QeoZ7EYlYyrt5CIiXHhETRYk_ExTswjbfD-blbk&s=10', '[]'),
-                    (45, 'كولا / سبرايت / فانتا', 5, 5.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSHnSKA7aGM8LkfuKHxfjoi3tUfP3Pgp3DOzukNTp2PCQ&s', '[]'),
-                    (46, 'مياه', 5, 5.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSuxmiFDgPmlBCs4uaEtNaWN2k_K6X0a0v3FJ_aHadgJrrMKiAZe8xHaV0&s=10', '[]'),
-                    (47, 'عصير أناناس طبيعي', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRiCgtwrqCtXP1JvE5fkhcNLDB9o5u4TXsYfvfOQFZnscY-HKndoDejFU9O&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (48, 'عصير مانجا طبيعي', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRXQEw_Oj8Tko3nYpB3VrGIrdUWUGPJX3Q9TFajYtY630BoKN5ScVIpqnk&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (49, 'عصير فراولة طبيعي', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQHc5crpf3FBZWe8nF58_24zgwJfgl_wmN3JM_HfvuGxW5eUvOExeSnLU0&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (50, 'عصير ليمون ونعنع', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQUt1WlOUooknfQA3GiE2mL983AG8zuC-xMMOt6zlJwuO0O5vTMt0Jmx7M&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (51, 'عصير برتقال طبيعي', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://vid.alarabiya.net/images/2014/01/01/eb353d30-5d4e-4f88-9bda-6e8480576771/eb353d30-5d4e-4f88-9bda-6e8480576771.jpg?crop=4:3&width=1200', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (52, 'عصير رمان طبيعي', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRMI_fUAhcEaKcH6B4UVS3iDm0wfvoJcuTnq16XN3DRfogynIobCzINiMo&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (53, 'موز وحليب', 6, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ7jxxHF9A93Ox9K9BBcI0NL6abR4BKBR1E29LI80aj26LByff8ZPnOB3GZ&s=10', '[{""name"":""M"",""price"":12},{""name"":""L"",""price"":15}]'),
-                    (54, 'وافل', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://img-global.cpcdn.com/recipes/5d4dd223695410dd/400x400cq80/photo.jpg', '[]'),
-                    (55, 'كريب نوتيلا', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS9a7AQsVAIH5BNvYOTgXUYYmh4ajEgxeyIDdF-5AsyAgNZqCbczIszwGo&s=10', '[]'),
-                    (56, 'كريب بستاشيو', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ-hrybA0O6WrrxbtgVyvmVwY2WA8XqFf04uftWvskcRtom8Q7uhHYdykc&s=10', '[]'),
-                    (57, 'كريب دبي', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSdQAJkSHwkAH1iD40BJVKjvzZscMDBhps6wKXsdJE2_CK-8vay3BbbD7w2&s=10', '[]'),
-                    (58, 'كريب مكس', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRBP0jbXKdL5aekHvMaclB_O2esL1efMXNRByLMpsSLmlUu7ml6T4PANdc&s=10', '[]'),
-                    (59, 'فوتتشيني كريب', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS2xqS60b4zGF-RtfYFSLQy3FAMNU5vg2uhA7XRy6ble5TTZbaJJbKWU6Q&s=10', '[]'),
-                    (60, 'فشافيش', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRIP0ybDurKDPGxkswXz0FZT8p9wBrB9MeXXuBwlMcnbQ6803fhhw5zpQTi&s=10', '[]'),
-                    (61, 'تشيز بلو بيري', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://kitchen.sayidaty.net/uploads/small/83/833a94a72852c790cb6ced8837a531fb_w750_h500.jpg', '[]'),
-                    (62, 'تشيز لوتس', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQX6i1tB96ZbRVxPJUnU2ecITKgFaAZPOyCOxWZMqwWNyo6hCwJLArj2hvU&s=10', '[]'),
-                    (63, 'تشيز أوريو', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://kitchen.sayidaty.net/uploads/small/61/617cdff4706cd4d485b03ca718e5e75e_w750_h750.jpg', '[]'),
-                    (64, 'تشيز بستاشيو', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR25OTGK7pmEW9SIFmc7BfIKfBn_bUhIJV7i3XnTV1J3hnHAXrkaeHuVrw&s=10', '[]'),
-                    (65, 'تشيز كيندر', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQJcjV09eEnvYSsZHJGFmvNUMbDJdWoUhPyRv96XH5w4NhezIwu-rPsnf6T&s=10', '[]'),
-                    (66, 'تراميسيو', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.alweb.com/thumbs/recipes/article/fit727x484/%D8%B7%D8%B1%D9%8A%D9%82%D8%A9-%D8%B9%D9%85%D9%84-%D8%A7%D9%84%D8%AA%D9%8A%D8%B1%D8%A7%D9%85%D9%8A%D8%B3%D9%88-%D8%A8%D8%AF%D9%88%D9%8BD-%D9%83%D8%B1%D9%8A%D9%85%D8%A9.jpg', '[]'),
-                    (67, 'قشطوطه', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://lordpatisserie.com/wp-content/uploads/2025/04/Lord-website-day-6-ice-cream2218-300x300.jpg.webp', '[]'),
-                    (68, 'سان سبستيان', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSWWR7JPTBI9DWsC9s2QJ9SSIBdjyovrdQ1aIxjhRlVj4j7Uk2ektWpXmU&s=10', '[]'),
-                    (69, 'سوفليه', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://kitchen.sayidaty.net/uploads/small/82/820d1d1d17c10b4b84ebcfe856d6e7f7_w750_h500.jpg', '[]'),
-                    (70, 'كيكة الجزر', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTeOnVeDla40fopQsIg_iB4GW-SS4Wb9UnpMFEaVmy2VDgUvMGFIn-0cZA&s=10', '[]'),
-                    (71, 'براونيز', 7, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRHkywJL_gJwJXCPQUVvwDR3m0uB6rGPD4a7R1mXSXXTLgUM-eE8uNYITk&s=10', '[]'),
-                    (72, 'كوكيز', 7, 15.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRgBL9n-HDCS0c3jEs63avl-HmoD-b6Gi0RODNlLl9CkzK1D8lslGw3_Un5&s=10', '[]'),
-                    (73, 'أرجيلة نخلة', 8, 20.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSWwYXgmY_SMRzq2DWfUhrZcOCjNYE5j2iQgELUc3yfFqGLSUdkCPGLFhHX&s=10', '[]'),
-                    (74, 'تفاحتين مزايا', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSMz0BOmxdNu6qVTDdV3GFgb4lc-vSZgyo6u82_bePWdF2NqRs9Jl6daKvu&s=10', '[]'),
-                    (75, 'أرجيلة لوف', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS2kUQkFeEUbsOuqIFatb4z53ByVdDmOCRfMO-Db4W9z8Q0nm-8PJZmyQ0&s=10', '[]'),
-                    (76, 'أرجيلة ليمون ونعنع', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSdiKuj9LWfoiEr44VlNEN_-32nRA88zm2IQte5XoCv9PIy6AyS5JVlT84&s=10', '[]'),
-                    (77, 'أرجيلة بطيخ ونعنع', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS081PxXiFNsCP_PiWqrvEjCPEQJWDoygo8O0ZIB75FYACqgB1b9Xb-l2pT&s=10', '[]'),
-                    (78, 'أرجيلة بلو بيري', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQqA-PwULmHjlJ75KbZowkVu_wiK-Ica3IJcT1IBDx_vfRQKetYSF_FdQ&s=10', '[]'),
-                    (79, 'خلطة شامية', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTG5IlG_a3EH1T2rpEO9BZAHCDi7xOEkwVQ_Vor_wVyP490u6aDMJ5kkYQ&s=10', '[]'),
-                    (80, 'أرجيلة ساوي (Saw)', 8, 18.00, 'Pieces', '[]', 0, '{}', 'https://www.shishabox.club/cdn/shop/products/Kalyyan-Union-Hookah---Sleek-VOLT-Temno-Korichnevyy_0ed4c142-4343-42e2-9c48-61a6ee93c033.jpg?v=1677095080&width=768', '[]');", connection))
-                {
-                    insertProducts.ExecuteNonQuery();
-                }
-
-                using (var insertTables = new SqliteCommand(@"
-                    INSERT INTO tables (number, status) VALUES 
-                    (1, 'Free'), (2, 'Free'), (3, 'Free'), (4, 'Free'), 
-                    (5, 'Free'), (6, 'Free'), (7, 'Free'), (8, 'Free'), 
-                    (9, 'Free'), (10, 'Free'), (11, 'Free'), (12, 'Free'),
-                    (13, 'Free'), (14, 'Free'), (15, 'Free'), (16, 'Free'),
-                    (17, 'Free'), (18, 'Free'), (19, 'Free'), (20, 'Free'), (21, 'Free');", connection))
-                {
-                    insertTables.ExecuteNonQuery();
-                }
+                // Seed Categories & Products from embedded Roma Menu
+                ApplyRomaMenuFromJson(connection);
             }
+        }
 
-            // Ensure 21 standard tables exist
-            using (var checkTablesCmd = new SqliteCommand("SELECT COUNT(1) FROM tables", connection))
+        public static void ApplyRomaMenuFromJson(SqliteConnection connection, bool overwriteExisting = false)
+        {
+            try
             {
-                long tableCount = Convert.ToInt64(checkTablesCmd.ExecuteScalar() ?? 0);
-                if (tableCount < 21)
+                string json = string.Empty;
+                var assembly = System.Reflection.Assembly.GetExecutingAssembly();
+                using (var stream = assembly.GetManifestResourceStream("DoubleShoter.roma_menu.json"))
                 {
-                    for (int i = 1; i <= 21; i++)
+                    if (stream != null)
                     {
-                        using (var insertSingleTable = new SqliteCommand("INSERT OR IGNORE INTO tables (number, status) VALUES (@num, 'Free')", connection))
-                        {
-                            insertSingleTable.Parameters.AddWithValue("@num", i);
-                            insertSingleTable.ExecuteNonQuery();
-                        }
+                        using var reader = new StreamReader(stream);
+                        json = reader.ReadToEnd();
                     }
                 }
+
+                if (string.IsNullOrEmpty(json))
+                {
+                    string appDataPath = Path.Combine(DoubleShoter.Helpers.AppPaths.AppDataFolder, "roma_menu.json");
+                    if (File.Exists(appDataPath))
+                    {
+                        json = File.ReadAllText(appDataPath);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(json))
+                {
+                    string localPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "roma_menu.json");
+                    if (File.Exists(localPath))
+                    {
+                        json = File.ReadAllText(localPath);
+                    }
+                }
+
+                if (string.IsNullOrEmpty(json)) return;
+
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                var root = doc.RootElement;
+                if (!root.TryGetProperty("categories", out var catsEl) || !root.TryGetProperty("products", out var prodsEl))
+                {
+                    return;
+                }
+
+                string catSql = overwriteExisting
+                    ? @"INSERT INTO categories (id, nameAr, icon, isArchived, imagePath)
+                        VALUES (@id, @nameAr, @icon, @isArchived, @imagePath)
+                        ON CONFLICT(id) DO UPDATE SET
+                            nameAr = excluded.nameAr,
+                            icon = excluded.icon,
+                            isArchived = excluded.isArchived,
+                            imagePath = COALESCE(excluded.imagePath, categories.imagePath);"
+                    : @"INSERT INTO categories (id, nameAr, icon, isArchived, imagePath)
+                        VALUES (@id, @nameAr, @icon, @isArchived, @imagePath)
+                        ON CONFLICT(id) DO NOTHING;";
+
+                string prodSql = overwriteExisting
+                    ? @"INSERT INTO products (id, nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson)
+                        VALUES (@id, @nameAr, @categoryId, @price, @unit, @modifiersJson, @isArchived, @recipeJson, @imagePath, @sizesJson)
+                        ON CONFLICT(id) DO UPDATE SET
+                            nameAr = excluded.nameAr,
+                            categoryId = excluded.categoryId,
+                            price = excluded.price,
+                            unit = excluded.unit,
+                            modifiersJson = excluded.modifiersJson,
+                            isArchived = excluded.isArchived,
+                            recipeJson = excluded.recipeJson,
+                            imagePath = COALESCE(excluded.imagePath, products.imagePath),
+                            sizesJson = excluded.sizesJson;"
+                    : @"INSERT INTO products (id, nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson)
+                        VALUES (@id, @nameAr, @categoryId, @price, @unit, @modifiersJson, @isArchived, @recipeJson, @imagePath, @sizesJson)
+                        ON CONFLICT(id) DO NOTHING;";
+
+                using var transaction = connection.BeginTransaction();
+                try
+                {
+                    // Insert Categories
+                    foreach (var cat in catsEl.EnumerateArray())
+                    {
+                        int id = cat.TryGetProperty("id", out var idCatEl) ? idCatEl.GetInt32() : 0;
+                        string nameAr = cat.TryGetProperty("nameAr", out var naEl) ? naEl.GetString() ?? "" : (cat.TryGetProperty("name_ar", out var naEl2) ? naEl2.GetString() ?? "" : "");
+                        string icon = cat.TryGetProperty("icon", out var icEl) ? icEl.GetString() ?? "Coffee" : "Coffee";
+                        int isArchived = cat.TryGetProperty("isArchived", out var archEl) ? archEl.GetInt32() : 0;
+                        string? imagePath = cat.TryGetProperty("imagePath", out var imgEl) && imgEl.ValueKind == System.Text.Json.JsonValueKind.String ? imgEl.GetString() : null;
+
+                        using var insertCat = new SqliteCommand(catSql, connection, transaction);
+                        insertCat.Parameters.AddWithValue("@id", id);
+                        insertCat.Parameters.AddWithValue("@nameAr", nameAr);
+                        insertCat.Parameters.AddWithValue("@icon", icon);
+                        insertCat.Parameters.AddWithValue("@isArchived", isArchived);
+                        insertCat.Parameters.AddWithValue("@imagePath", (object?)imagePath ?? DBNull.Value);
+                        insertCat.ExecuteNonQuery();
+                    }
+
+                    // Insert Products
+                    int defaultProdId = 1;
+                    foreach (var prod in prodsEl.EnumerateArray())
+                    {
+                        int id = prod.TryGetProperty("id", out var idEl) ? idEl.GetInt32() : defaultProdId;
+                        defaultProdId = Math.Max(defaultProdId + 1, id + 1);
+                        string nameAr = prod.TryGetProperty("nameAr", out var pnaEl) ? pnaEl.GetString() ?? "" : (prod.TryGetProperty("name_ar", out var pnaEl2) ? pnaEl2.GetString() ?? "" : "");
+                        int categoryId = prod.GetProperty("categoryId").GetInt32();
+                        double price = prod.GetProperty("price").GetDouble();
+                        string unit = prod.TryGetProperty("unit", out var unitEl) ? unitEl.GetString() ?? "Pieces" : "Pieces";
+                        
+                        string modifiersJson = "[]";
+                        if (prod.TryGetProperty("modifiersJson", out var modEl))
+                        {
+                            if (modEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                                modifiersJson = modEl.GetString() ?? "[]";
+                            else if (modEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                                modifiersJson = modEl.GetRawText();
+                        }
+                        else if (prod.TryGetProperty("modifiers", out var modArrEl) && modArrEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            modifiersJson = modArrEl.GetRawText();
+                        }
+
+                        int isArchived = prod.TryGetProperty("isArchived", out var archEl) ? archEl.GetInt32() : 0;
+                        string recipeJson = prod.TryGetProperty("recipeJson", out var recEl) ? recEl.GetString() ?? "{}" : "{}";
+                        string? imagePath = prod.TryGetProperty("imagePath", out var imgEl) && imgEl.ValueKind == System.Text.Json.JsonValueKind.String ? imgEl.GetString() : null;
+                        
+                        string sizesJson = "[]";
+                        if (prod.TryGetProperty("sizesJson", out var szEl))
+                        {
+                            if (szEl.ValueKind == System.Text.Json.JsonValueKind.String)
+                                sizesJson = szEl.GetString() ?? "[]";
+                            else if (szEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                                sizesJson = szEl.GetRawText();
+                        }
+                        else if (prod.TryGetProperty("sizes", out var szArrEl) && szArrEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            sizesJson = szArrEl.GetRawText();
+                        }
+
+                        using var insertProd = new SqliteCommand(prodSql, connection, transaction);
+                        insertProd.Parameters.AddWithValue("@id", id);
+                        insertProd.Parameters.AddWithValue("@nameAr", nameAr);
+                        insertProd.Parameters.AddWithValue("@categoryId", categoryId);
+                        insertProd.Parameters.AddWithValue("@price", price);
+                        insertProd.Parameters.AddWithValue("@unit", unit);
+                        insertProd.Parameters.AddWithValue("@modifiersJson", modifiersJson);
+                        insertProd.Parameters.AddWithValue("@isArchived", isArchived);
+                        insertProd.Parameters.AddWithValue("@recipeJson", recipeJson);
+                        insertProd.Parameters.AddWithValue("@imagePath", (object?)imagePath ?? DBNull.Value);
+                        insertProd.Parameters.AddWithValue("@sizesJson", sizesJson);
+                        insertProd.ExecuteNonQuery();
+                    }
+
+                    transaction.Commit();
+                }
+                catch
+                {
+                    transaction.Rollback();
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"ApplyRomaMenuFromJson error: {ex.Message}");
+            }
+        }
+
+        private const string OfficialMenuVersion = "v3.0_mojito4";
+        private const string PrintedMenuPatchKey = "menu_patch_2026_12_printed_v1";
+
+        private static void ApplyPrintedMenuOneTimePatch(SqliteConnection connection, bool wasFreshInstall)
+        {
+            try
+            {
+                using (var checkCmd = new SqliteCommand("SELECT value FROM app_meta WHERE key = @k;", connection))
+                {
+                    checkCmd.Parameters.AddWithValue("@k", PrintedMenuPatchKey);
+                    var val = checkCmd.ExecuteScalar() as string;
+                    if (string.Equals(val, "applied", StringComparison.Ordinal))
+                    {
+                        return; // Already applied once — NEVER touch Admin-edited menu again!
+                    }
+                }
+
+                if (wasFreshInstall)
+                {
+                    using var markFresh = new SqliteCommand("INSERT INTO app_meta (key, value) VALUES (@k, 'applied') ON CONFLICT(key) DO UPDATE SET value = 'applied';", connection);
+                    markFresh.Parameters.AddWithValue("@k", PrintedMenuPatchKey);
+                    markFresh.ExecuteNonQuery();
+                    return;
+                }
+
+                string json = string.Empty;
+                var assembly = System.Reflection.Assembly.GetExecutingAssembly();
+                using (var stream = assembly.GetManifestResourceStream("DoubleShoter.roma_menu.json"))
+                {
+                    if (stream != null)
+                    {
+                        using var reader = new StreamReader(stream);
+                        json = reader.ReadToEnd();
+                    }
+                }
+                if (string.IsNullOrEmpty(json)) return;
+
+                using var doc = System.Text.Json.JsonDocument.Parse(json);
+                if (!doc.RootElement.TryGetProperty("products", out var prodsEl)) return;
+
+                var existingNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                using (var nameCmd = new SqliteCommand("SELECT TRIM(nameAr) FROM products;", connection))
+                using (var r = nameCmd.ExecuteReader())
+                {
+                    while (r.Read())
+                    {
+                        if (!r.IsDBNull(0)) existingNames.Add(r.GetString(0).Trim());
+                    }
+                }
+
+                const string mojito4Sizes = "[{\"name\": \"XL\", \"price\": 12.0}, {\"name\": \"BLU\", \"price\": 10.0}, {\"name\": \"SODA\", \"price\": 10.0}, {\"name\": \"Sprite\", \"price\": 10.0}]";
+                const string ml1215 = "[{\"name\": \"وسط (M)\", \"price\": 12.0}, {\"name\": \"كبير (L)\", \"price\": 15.0}]";
+                const string ml1013 = "[{\"name\": \"وسط (M)\", \"price\": 10.0}, {\"name\": \"كبير (L)\", \"price\": 13.0}]";
+                const string ml1012 = "[{\"name\": \"وسط (M)\", \"price\": 10.0}, {\"name\": \"كبير (L)\", \"price\": 12.0}]";
+                const string ml810 = "[{\"name\": \"وسط (M)\", \"price\": 8.0}, {\"name\": \"كبير (L)\", \"price\": 10.0}]";
+                const string ml57 = "[{\"name\": \"وسط (M)\", \"price\": 5.0}, {\"name\": \"كبير (L)\", \"price\": 7.0}]";
+                const string sl1217 = "[{\"name\": \"صغير (S)\", \"price\": 12.0}, {\"name\": \"كبير (L)\", \"price\": 17.0}]";
+
+                var targetedUpdates = new Dictionary<string, (double Price, string SizesJson)>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["اسبريسو"] = (5.0, ml57),
+                    ["كورتادو"] = (8.0, ml810),
+                    ["مكياتو"] = (8.0, ml810),
+                    ["هوت ماكرون"] = (10.0, ml1012),
+                    ["آيس لاتيه"] = (12.0, ml1215),
+                    ["آيس كوفي"] = (12.0, ml1215),
+                    ["آيس فانيلا"] = (12.0, ml1215),
+                    ["آيس سبانش لاتيه"] = (12.0, ml1215),
+                    ["آيس شوكليت"] = (12.0, ml1215),
+                    ["آيس فرنش فانيلا"] = (12.0, ml1215),
+                    ["آيس سولتد كراميل"] = (12.0, ml1215),
+                    ["ميلك شيك كورنيتو"] = (12.0, ml1215),
+                    ["ميلك شيك كيندر"] = (12.0, ml1215),
+                    ["ميلك شيك كندر"] = (12.0, ml1215),
+                    ["سموذي برتقال"] = (10.0, ml1013),
+                    ["سموذي بلوبيري"] = (10.0, ml1013),
+                    ["سموذي رازبيري"] = (10.0, ml1013),
+                    ["سموذي كيوي"] = (10.0, ml1013),
+                    ["براونيز"] = (15.0, "[]"),
+                    ["أرجيلة سهم وقرفة"] = (18.0, "[]"),
+                    ["سلطة سيزر"] = (17.0, "[]"),
+                    ["سلطة كينوا"] = (17.0, "[]"),
+                    ["سلطة معكرونة"] = (17.0, "[]"),
+                    ["سلطة يونانية"] = (17.0, "[]"),
+                    ["سلطة تبولة"] = (10.0, "[]"),
+                    ["ساندويش شنيتسل"] = (12.0, sl1217),
+                    ["ساندويش فاهيتا"] = (12.0, sl1217)
+                };
+
+                using var tx = connection.BeginTransaction();
+                try
+                {
+                    // 1. Insert any missing printed-menu products without colliding with existing IDs or duplicating by name
+                    foreach (var prod in prodsEl.EnumerateArray())
+                    {
+                        string nameAr = (prod.TryGetProperty("nameAr", out var naEl) ? naEl.GetString() ?? "" : "").Trim();
+                        if (string.IsNullOrEmpty(nameAr) || existingNames.Contains(nameAr)) continue;
+
+                        int categoryId = prod.GetProperty("categoryId").GetInt32();
+                        double price = prod.GetProperty("price").GetDouble();
+                        string unit = prod.TryGetProperty("unit", out var uEl) ? uEl.GetString() ?? "Pieces" : "Pieces";
+                        string modifiersJson = prod.TryGetProperty("modifiersJson", out var mEl) ? (mEl.GetString() ?? "[]") : "[]";
+                        string sizesJson = prod.TryGetProperty("sizesJson", out var sEl) ? (sEl.GetString() ?? "[]") : "[]";
+                        string recipeJson = prod.TryGetProperty("recipeJson", out var rEl) ? (rEl.GetString() ?? "{}") : "{}";
+                        string? imagePath = prod.TryGetProperty("imagePath", out var iEl) && iEl.ValueKind == System.Text.Json.JsonValueKind.String ? iEl.GetString() : null;
+
+                        using var ins = new SqliteCommand(@"
+                            INSERT INTO products (nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson)
+                            VALUES (@name, @cat, @price, @unit, @mods, 0, @recipe, @img, @sizes);", connection, tx);
+                        ins.Parameters.AddWithValue("@name", nameAr);
+                        ins.Parameters.AddWithValue("@cat", categoryId);
+                        ins.Parameters.AddWithValue("@price", price);
+                        ins.Parameters.AddWithValue("@unit", unit);
+                        ins.Parameters.AddWithValue("@mods", modifiersJson);
+                        ins.Parameters.AddWithValue("@recipe", recipeJson);
+                        ins.Parameters.AddWithValue("@img", (object?)imagePath ?? DBNull.Value);
+                        ins.Parameters.AddWithValue("@sizes", sizesJson);
+                        ins.ExecuteNonQuery();
+                        existingNames.Add(nameAr);
+                    }
+
+                    // 2. Update all Mojito flavors (category 5) to the 4 official types: XL (12), BLU (10), SODA (10), Sprite (10)
+                    using (var updMojito = new SqliteCommand("UPDATE products SET price = 10.0, sizesJson = @sizes WHERE categoryId = 5;", connection, tx))
+                    {
+                        updMojito.Parameters.AddWithValue("@sizes", mojito4Sizes);
+                        updMojito.ExecuteNonQuery();
+                    }
+
+                    // 3. Apply targeted price & size updates matching the printed ROMA menu
+                    foreach (var kv in targetedUpdates)
+                    {
+                        using var upd = new SqliteCommand("UPDATE products SET price = @price, sizesJson = @sizes WHERE TRIM(nameAr) = @name;", connection, tx);
+                        upd.Parameters.AddWithValue("@price", kv.Value.Price);
+                        upd.Parameters.AddWithValue("@sizes", kv.Value.SizesJson);
+                        upd.Parameters.AddWithValue("@name", kv.Key);
+                        upd.ExecuteNonQuery();
+                    }
+
+                    // 4. Stamp one-time patch flag so this migration NEVER runs a second time
+                    using (var markCmd = new SqliteCommand("INSERT INTO app_meta (key, value) VALUES (@k, 'applied') ON CONFLICT(key) DO UPDATE SET value = 'applied';", connection, tx))
+                    {
+                        markCmd.Parameters.AddWithValue("@k", PrintedMenuPatchKey);
+                        markCmd.ExecuteNonQuery();
+                    }
+
+                    tx.Commit();
+                }
+                catch
+                {
+                    tx.Rollback();
+                    throw;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"ApplyPrintedMenuOneTimePatch error: {ex.Message}");
+            }
+        }
+
+        public static bool EnsureOfficialMenuMigrated(SqliteConnection? existingConnection = null, bool force = false)
+        {
+            void DoMigration(SqliteConnection conn)
+            {
+                bool alreadyMigrated = false;
+                if (!force)
+                {
+                    using var metaCmd = new SqliteCommand("SELECT value FROM app_meta WHERE key = 'official_menu_version'", conn);
+                    var val = metaCmd.ExecuteScalar() as string;
+                    alreadyMigrated = string.Equals(val, OfficialMenuVersion, StringComparison.Ordinal);
+                }
+
+                if (!force && alreadyMigrated)
+                {
+                    return; // Never re-run or overwrite owner edits/archives once version is applied!
+                }
+
+                bool dbEmpty = false;
+                using (var cmd = new SqliteCommand("SELECT COUNT(*) FROM products", conn))
+                {
+                    dbEmpty = Convert.ToInt64(cmd.ExecuteScalar() ?? 0L) == 0;
+                }
+
+                // Only seed when DB is truly empty (never overwrite or re-insert items over an Admin-managed menu!)
+                if (dbEmpty)
+                {
+                    ApplyRomaMenuFromJson(conn, overwriteExisting: false);
+
+                    using var setMeta = new SqliteCommand("INSERT INTO app_meta (key, value) VALUES ('official_menu_version', @ver) ON CONFLICT(key) DO UPDATE SET value = excluded.value;", conn);
+                    setMeta.Parameters.AddWithValue("@ver", OfficialMenuVersion);
+                    setMeta.ExecuteNonQuery();
+                }
             }
 
-            // Migration: Check if OMERTA CAFE menu is loaded
-            bool hasOmertaMenu = false;
-            using (var checkCmd = new SqliteCommand("SELECT COUNT(1) FROM categories WHERE nameAr = '⚡ مشروبات Zero | Zero Drinks' OR nameAr LIKE '%OMERTA%'", connection))
+            try
             {
-                hasOmertaMenu = Convert.ToInt32(checkCmd.ExecuteScalar() ?? 0) > 0;
+                if (existingConnection != null)
+                {
+                    DoMigration(existingConnection);
+                }
+                else
+                {
+                    using var conn = OpenConnection();
+                    DoMigration(conn);
+                }
+                return true;
             }
-
-            if (!hasOmertaMenu)
+            catch (Exception ex)
             {
-                // Clear old categories and products
-                using (var clearCmd = new SqliteCommand("DELETE FROM categories; DELETE FROM products; DELETE FROM sqlite_sequence WHERE name IN ('categories', 'products');", connection))
-                {
-                    clearCmd.ExecuteNonQuery();
-                }
-
-                using (var insertCategories = new SqliteCommand(@"
-                    INSERT INTO categories (id, nameAr, icon) VALUES 
-                    (1, '☕ قائمة الإسبريسو | Espresso', 'Coffee'),
-                    (2, '🥛 المشروبات الساخنة | Hot Drinks', 'Coffee'),
-                    (3, '🧊 المشروبات الباردة | Cold Drinks', 'GlassWater'),
-                    (4, '⚡ مشروبات Zero | Zero Drinks', 'GlassWater'),
-                    (5, '🥤 ميلك شيك | Milkshake', 'GlassWater'),
-                    (6, '🍹 الموهيتو | Mojito', 'GlassWater'),
-                    (7, '🍧 السموذي | Smoothie', 'GlassWater'),
-                    (8, '🍹 الكوكتيل | Cocktail', 'GlassWater'),
-                    (9, '🍰 الحلويات الباردة | Cold Desserts', 'Cake'),
-                    (10, '🥞 الحلويات الساخنة | Hot Desserts', 'Cake'),
-                    (11, '💨 الأرجيلة | Shisha', 'Flame'),
-                    (12, '🍝 الباستا | Pasta', 'SilverwareForkKnife'),
-                    (13, '🍣 السوشي | Sushi', 'SilverwareForkKnife'),
-                    (14, '🥪 السندويشات | Sandwiches', 'SilverwareForkKnife'),
-                    (15, '🍔 البرغر | Burgers', 'SilverwareForkKnife'),
-                    (16, '🍟 المقبلات | Appetizers', 'SilverwareForkKnife'),
-                    (17, '🍕 البيتزا | Pizza', 'SilverwareForkKnife'),
-                    (18, '🥗 سلاطات | Salads', 'SilverwareForkKnife'),
-                    (19, '🍳 الفطور الفردي | Breakfast', 'SilverwareForkKnife'),
-                    (20, '👥 الفطور الجماعي | Group Breakfast', 'SilverwareForkKnife');", connection))
-                {
-                    insertCategories.ExecuteNonQuery();
-                }
-
-                using (var insertProducts = new SqliteCommand(@"
-                    INSERT INTO products (id, nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson) VALUES
-                    (1, 'آيس أمريكانو (Iced Americano)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (2, 'آيس تي خوخ (Iced Peach Tea)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (3, 'آيس سبانيش لاتيه (Iced Spanish Latte)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/GvdWkXtn/image.png', '[]'),
-                    (4, 'آيس سولتيد كراميل (Iced Salted Caramel)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSdOSfJ_wdd2kK2O7mIxzwrL-8S77wM3zm3gqVlGG8JSdCOV8MHzofWgjk&s=10', '[]'),
-                    (5, 'آيس شوكليت (Iced Chocolate)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTf4ctgHB_scmo9aMECnJo3uSZ97e38xGCc20_G5ZSvtEOC4xkuK8pm4CN2&s=10', '[]'),
-                    (6, 'آيس فانيلا (Iced Vanilla)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (7, 'آيس فانيلا لاتيه (Iced Vanilla Latte)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (8, 'آيس كابتشينو (Iced Cappuccino)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (9, 'آيس كراميل لاتيه (Iced Caramel Latte)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (10, 'آيس كراميل ماكياتو (Iced Caramel Macchiato)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (11, 'آيس كوفي (Iced Coffee)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/yFZ6YC9m/image.png', '[]'),
-                    (12, 'آيس لاتيه (Iced Latte)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (13, 'آيس موكا (Iced Mocha)', 3, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (14, 'أرجيلة بطيخ ونعنع', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://www.fullstop-cafe.com/storage/products/K9RsAqpuYtE6wxeYkn8nfeHut.jpg', '[]'),
-                    (15, 'أرجيلة بلو بيري', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://bazarmarkt.com/374209-medium_default/%D8%A3%D8%B1%D9%83%D9%8A%D9%84%D8%A9_%D8%AF%D9%8A%D9%84%D9%88%D9%83%D8%B3_%D8%B2%D9%8A%D9%86%D8%A9_%D8%B1%D9%82%D9%85__18__%D9%85%D8%B9_%D9%85%D9%84%D9%82%D8%B7_%D9%88%D8%B1%D8%A3%D8%B3_%D9%88%D8%AD%D9%85%D8%A7%D9%84%D8%A9_80_%D8%B3%D9%85.jpg', '[]'),
-                    (16, 'أرجيلة تفاحتين', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://www.fullstop-cafe.com/storage/products/xbr1acqS8s1YYO5PbbWE5Kbgn.jpg', '[]'),
-                    (17, 'أرجيلة تفاحتين نخلة', 11, 25.00, 'Pieces', '[]', 0, '{}', 'https://www.fullstop-cafe.com/storage/products/xbr1acqS8s1YYO5PbbWE5Kbgn.jpg', '[]'),
-                    (18, 'أرجيلة خلطة شامية', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (19, 'أرجيلة روبي كراش', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (20, 'أرجيلة كاندي', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (21, 'أرجيلة لوف 66', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (22, 'أرجيلة ليدي كيلر', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (23, 'أرجيلة ليمون ونعنع', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://www.fullstop-cafe.com/storage/products/PAy1rnbPetAvTyF16kJhFEQEg.jpg', '[]'),
-                    (24, 'أرجيلة نعنع مثلج', 11, 18.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/dPaNoj/90c8e107-e0ec-4a0e-ba71-e03649355374-666.66666666667x1000-1peTpc4O690B6eJqbgt9a5jQse5CIgsDmByvaWsU.png', '[]'),
-                    (25, 'أصابع دجاج (6 أصابع)', 16, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (26, 'أصابع موزاريلا (5 أصابع)', 16, 14.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (27, 'أعشاب طبيعية (Herbal Tea)', 2, 4.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/LX3xwNKt/image.png', '[]'),
-                    (28, 'أفوجاتو (Affogato)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/0jS5qH8y/image.png', '[]'),
-                    (29, 'أفوكادو', 19, 8.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (30, 'ألبينا روزيه', 12, 23.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQLY-mVVk2do_F9TAMcpUpNiy12ZjsJavWis32MTRxFLQ0e43AfSeaqYbqp&s=10', '[]'),
-                    (31, 'أمريكانو (Americano)', 1, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/S43gWLmy/image.png', '[]'),
-                    (32, 'أومليت برجر', 15, 28.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?q=80&w=400&auto=format&fit=crop', '[{""name"":""عادي"",""price"":28},{""name"":""وجبة"",""price"":33}]'),
-                    (33, 'أوميرتا سلط', 18, 20.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (34, 'إسبريسو دبل', 1, 7.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/KzW0Wyjf/image.png', '[]'),
-                    (35, 'إسبريسو سنجل', 1, 5.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/KzW0Wyjf/image.png', '[]'),
-                    (36, 'إسبريسو فريدو (Espresso Freddo)', 1, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/bjg6K0fz/image.png', '[]'),
-                    (37, 'الفريدو بيتزا', 17, 28.00, 'Pieces', '[]', 0, '{}', 'https://arabicpost.net/wp-content/uploads/2021/01/istock-530840065.jpg', '[{""name"":""وسط (M)"",""price"":28},{""name"":""كبير (L)"",""price"":48}]'),
-                    (38, 'بان كيك', 10, 15.00, 'Pieces', '[]', 0, '{}', 'https://www.tefal-me.com/medias/?context=bWFzdGVyfHJvb3R8MjYyMTZ8aW1hZ2UvanBlZ3xhREptTDJnNE5TOHhOamN6TkRNeE9EUXlPREU1TUM1cWNHY3xhMzI5ZWZkMWQ2Nzk1NzQ5NjA5Zjc1OTgwMGZmY2Q0ZjRkOTA0ZWU3ZjM0YWQwYzJmMWM0NWI2NjM0ZGY3MGE2', '[]'),
-                    (39, 'براونيز', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/DPLg8sb3/image.png', '[]'),
-                    (40, 'بطاطا', 16, 6.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[{""name"":""صغير"",""price"":6},{""name"":""كبير"",""price"":12}]'),
-                    (41, 'بطاطا كيرلي', 16, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (42, 'بطاطا مع كريمة', 16, 17.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (43, 'بطاطا ودجز', 16, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (44, 'بندق لاتيه (Hazelnut Latte)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/xSL4n0zT/image.png', '[]'),
-                    (45, 'بيتزا الفصول الأربعة (4 فصول)', 17, 27.00, 'Pieces', '[]', 0, '{}', 'https://i.ytimg.com/vi/Rb7IGRbCCHQ/sddefault.jpg', '[{""name"":""وسط (M)"",""price"":27},{""name"":""كبير (L)"",""price"":48}]'),
-                    (46, 'بيتزا تكساس', 17, 28.00, 'Pieces', '[]', 0, '{}', 'https://dominoskw.com/cdn/shop/files/TexasBBQ29092024_1200x1200.jpg?v=1738574702', '[{""name"":""وسط (M)"",""price"":28},{""name"":""كبير (L)"",""price"":50}]'),
-                    (47, 'بيتزا تونة', 17, 27.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=400&auto=format&fit=crop', '[{""name"":""وسط (M)"",""price"":27},{""name"":""كبير (L)"",""price"":48}]'),
-                    (48, 'بيتزا سلامي (سلامة)', 17, 25.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=400&auto=format&fit=crop', '[{""name"":""وسط (M)"",""price"":25},{""name"":""كبير (L)"",""price"":45}]'),
-                    (49, 'بيتزا مارجريتا', 17, 23.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1513104890138-7c749659a591?q=80&w=400&auto=format&fit=crop', '[{""name"":""وسط (M)"",""price"":23},{""name"":""كبير (L)"",""price"":42}]'),
-                    (50, 'بيتزا نقانق', 17, 25.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRzhmIzrMg1r_f_UE41eNkK0x9HdtUi2P14yEmXZ0utEXK5fVcg7SX2obs&s=10', '[{""name"":""وسط (M)"",""price"":25},{""name"":""كبير (L)"",""price"":45}]'),
-                    (51, 'تايلندي', 14, 23.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQN6Paz-OUL0j3flOxACcZ9OAaeRmDKm5EyQsMrYrb1VVehcZ1AWB5gF98&s=10', '[{""name"":""ساندويش"",""price"":23},{""name"":""وجبة"",""price"":28}]'),
-                    (52, 'تبولة', 18, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRgDHJgSR05Ooxvr0A8F_75vsnPRT-zYuZcaX7d6m1kvf1Os-FoRSZURHU&s=10', '[]'),
-                    (53, 'ترافيلز', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/TBY1k6pm/image.png', '[]'),
-                    (54, 'تريليتشي', 9, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/PGY04r9r/image.png', '[]'),
-                    (55, 'تشكن برجر', 15, 23.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcShfWTZGvpmAV8Im-aiwICi7ymSho2nTKHMP-F9oLZk0unvvw52AZTcdhc&s=10', '[{""name"":""عادي"",""price"":23},{""name"":""وجبة"",""price"":28}]'),
-                    (56, 'تشيز بيف', 15, 27.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTz89chfKl0zgqbz97cTWMXA2x1OzBpSOzivX5cRCSPSA1b2yL4mUpeiYfF&s=10', '[{""name"":""عادي"",""price"":27},{""name"":""وجبة"",""price"":32}]'),
-                    (57, 'تشيز كيك دائري كامل', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (58, 'تشيز كيك شريحة', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (59, 'تشيز كيك مشكل صغير', 9, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/bMsd0Z28/image.png', '[]'),
-                    (60, 'تونة', 18, 15.00, 'Pieces', '[]', 0, '{}', 'https://img.youm7.com/ArticleImgs/2017/6/23/84512-%D8%B7%D8%B1%D9%8A%D9%82%D8%A9-%D8%B9%D9%85%D9%84-%D8%B3%D9%84%D8%B7%D8%A9%D8%A7-%D9%84%D8%AA%D9%88%D9%86%D8%A91.jpeg', '[]'),
-                    (61, 'تيراميسو', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1587314168485-3236d6710814?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (62, 'جبنة مقلية', 19, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ytimg.com/vi/VhQ7bqeP4MI/maxresdefault.jpg', '[]'),
-                    (63, 'جرجير', 18, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTi48opWsSZlTxiNUeu2a28KDHn64ApHwbVyksMfcQp0ZFznE_t51qPn9RM&s=10', '[]'),
-                    (64, 'جوردن بلو برجر', 15, 28.00, 'Pieces', '[]', 0, '{}', 'https://easiestchoice.com/wp-content/uploads/2023/11/47FC8AF72B6D11AED313C5EFF71D41BA-1-430x430.webp', '[{""name"":""عادي"",""price"":28},{""name"":""وجبة"",""price"":33}]'),
-                    (65, 'حلقات بصل (6 حلقات)', 16, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (66, 'حلومي', 18, 20.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQjH-CPCAPSwkDX8sCDtZqRk-Fl7XTs3XetA6Wel-V8uudTLslEF7r5F_6y&s=10', '[]'),
-                    (67, 'حمص', 19, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[{""name"":""صغير"",""price"":7},{""name"":""كبير"",""price"":12}]'),
-                    (68, 'حمص مع لحمة', 19, 20.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (69, 'خبز بالثوم', 16, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (70, 'دوناتس', 9, 6.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1551024601-bec78aea704b?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (71, 'دوناتس محشي', 9, 8.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1551024601-bec78aea704b?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (72, 'رافيلو كيك', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1587314168485-3236d6710814?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (73, 'زعتر', 19, 5.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (74, 'زنجر', 14, 21.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ4OnrWjY4FwNcrylNHSMgu2AV6G82rvVvGFmWTkZ19JlkJhPKiDu1cdJs&s=10', '[{""name"":""ساندويش"",""price"":21},{""name"":""وجبة"",""price"":26}]'),
-                    (75, 'سان سيباستيان', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (76, 'سبانيش لاتيه (Spanish Latte)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (77, 'سبيشل برجر', 15, 35.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?q=80&w=400&auto=format&fit=crop', '[{""name"":""عادي"",""price"":35},{""name"":""وجبة"",""price"":40}]'),
-                    (78, 'سحلب (Sahlab)', 2, 6.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/fGQ1JpXv/image.png', '[]'),
-                    (79, 'سمبوسك (5 حبات)', 16, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (80, 'سموذي أناناس', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRqUfQJ_bKWYVZsny2FSCT2GCY8YL9Gd-lXII8YbDhOUFkfKL-8C9tzV1Gh&s=10', '[]'),
-                    (81, 'سموذي باشن فروت', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/zHNJvnhp/image.png', '[]'),
-                    (82, 'سموذي برتقال', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/s9YgxR9p/image.png', '[]'),
-                    (83, 'سموذي بطيخ', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/R8cK80s/image.png', '[]'),
-                    (84, 'سموذي بلو بيري', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTzhsFuAqMraEH9pDQatLJVfd4tI7A1zf9NCgB6BxF45-qvZom1x9hSmMw7&s=10', '[]'),
-                    (85, 'سموذي بينا كولادا', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1546173159-315724a31696?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (86, 'سموذي رازبيري', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRJn0IA4SL4tARCr5NxOSSePBT02MPWw878eR-krGZKuTS391rGFNFACwMW&s=10', '[]'),
-                    (87, 'سموذي فراولة', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTpRzvJzo34ed59AOmIbf3xA6Qeafr3f97JVtmk0b2T8vtUXfwKzf0SZWs&s=10', '[]'),
-                    (88, 'سموذي كيوي', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/cH27DqT/image.png', '[]'),
-                    (89, 'سموذي ليمون', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ3Iz0NmY2fM-RWUQ_fhF7hrQucsROQEC3hposIJz6JE0OE4bQmUlUaKE7k&s=10', '[]'),
-                    (90, 'سموذي ليمون ونعنع', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSHVCkoh3X-LbkQwBG6mf7K9_lDM0JKodd3GDEvIL21V6uQIYQcCs0KzKh1&s=10', '[]'),
-                    (91, 'سموذي مانجا', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1621506289937-a8e4df240d0b?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (92, 'سموذي ميكس بيري', 7, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1553530666-ba11a7da3888?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (93, 'سوشي خضار', 13, 28.00, 'Pieces', '[]', 0, '{}', 'https://i.ytimg.com/vi/2N9eHtGWsKw/maxresdefault.jpg', '[]'),
-                    (94, 'سوشي سبشل', 13, 35.00, 'Pieces', '[]', 0, '{}', 'https://img.ananinja.com/media/ninja-catalog-42/restaurants/bazk32c72pupl8s3x4l499iu8x39/675171c0f51bad3dc54b1f31.jpg?w=1080&q=75', '[]'),
-                    (95, 'سوشي سلطعون', 13, 32.00, 'Pieces', '[]', 0, '{}', 'https://cdn.mafrservices.com/pim-content/QAT/media/product/1094769/1783843800/1094769_main.jpg?im=Resize=376', '[]'),
-                    (96, 'سوشي سلمون', 13, 38.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTCZo7Bd1u-atEzsQV-rj-fTdJtHNrdhqflS3bc2nZ5S_vZwYtp-FKUqMuD&s=10', '[]'),
-                    (97, 'سوفليه بارد', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQeAABtcK5mTAXrmKWBAgzuE02KJ_2vhEWefZzO_dUK00RF-ZgxI08aF_8&s=10', '[]'),
-                    (98, 'سوفليه ساخن', 10, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/Tqd7sVX8/image.png', '[]'),
-                    (99, 'سولتيد كراميل (Salted Caramel)', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541167760496-1628856ab772?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (100, 'سويس رول', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1578985545062-69928b1d9587?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (101, 'سيزر', 18, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRrlCrfTSw449920MjENUU6eGP1AJVxcQsS95XGW-V9MTQiKDTYOEsJ_g8W&s=10', '[{""name"":""سادة"",""price"":13},{""name"":""مع دجاج"",""price"":20}]'),
-                    (102, 'شاورما', 14, 20.00, 'Pieces', '[]', 0, '{}', 'https://shawarmaclassic.com/wp-content/uploads/2025/08/%D8%B4%D8%A7%D9%88%D8%B1%D9%85%D8%A7-%D8%B5%D8%A7%D8%AC.jpg', '[{""name"":""ساندويش"",""price"":20},{""name"":""وجبة"",""price"":25}]'),
-                    (103, 'شاورما سلط', 18, 18.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ_n-iZJB5PVDaBsnepHzgY0HVQ48v8ejeCuVTReFvNPW1Mzk-Jo4nZLwvX&s=10', '[]'),
-                    (104, 'شاي (Tea)', 2, 4.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1576092768241-dec231879fc3?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (105, 'شاي بالحليب (Tea with Milk)', 2, 5.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/BKzr1h3j/image.png', '[]'),
-                    (106, 'شاي لاتيه (Chai Latte)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/yFDXbT48/image.png', '[]'),
-                    (107, 'شكشوكة', 19, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (108, 'عجة', 19, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (109, 'عصير أناناس طبيعي', 3, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/nMn4cG28/image.png', '[]'),
-                    (110, 'عصير باشن فروت طبيعي', 3, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/HDrJFV6J/image.png', '[]'),
-                    (111, 'عصير فراولة طبيعي', 3, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/NgrQKsTk/image.png', '[]'),
-                    (112, 'عصير مانجا طبيعي', 3, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/7dgf6vLg/image.png', '[]'),
-                    (113, 'فانيلا لاتيه (Vanilla Latte)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (114, 'فتوش', 18, 15.00, 'Pieces', '[]', 0, '{}', 'https://kitchen.sayidaty.net/uploads/small/b3/b37d14c228c1f4120a3d0cf35e6ada70_w750_h750.jpg', '[]'),
-                    (115, 'فرنش بندق (French Hazelnut)', 2, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/mCRH5mWr/image.png', '[]'),
-                    (116, 'فرنش فانيلا (French Vanilla)', 2, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/mCRH5mWr/image.png', '[]'),
-                    (117, 'فشافيش', 10, 15.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRIP0ybDurKDPGxkswXz0FZT8p9wBrB9MeXXuBwlMcnbQ6803fhhw5zpQTi&s=10', '[]'),
-                    (118, 'فطور أوميرتا (لشخصين)', 20, 50.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (119, 'فلات وايت (Flat White)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (120, 'فلافل (6 حبات)', 19, 5.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (121, 'فوتوتشيني أنطونيو', 12, 28.00, 'Pieces', '[]', 0, '{}', 'https://cdn.al-ain.com/lg/images/2019/2/11/133-034107-fettucine-alfredo-pasta-recipe-italy-2.jpeg', '[]'),
-                    (122, 'فوتوتشيني الفريدو', 12, 23.00, 'Pieces', '[]', 0, '{}', 'https://cdn.al-ain.com/lg/images/2019/2/11/133-034109-fettucine-alfredo-pasta-recipe-italy-9.jpeg', '[]'),
-                    (123, 'كابتشينو (Cappuccino)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (124, 'كافيه لاتيه (Caffè Latte)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (125, 'كافيه موكا (Caffè Mocha)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (126, 'كبة صحن (3 حبات)', 16, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (127, 'كراب', 18, 18.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1512621776951-a57141f2eefd?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (128, 'كرات بطاطا', 16, 12.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541592106381-b31e9677c0e5?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (129, 'كراميل فرابتشينو (Caramel Frappuccino)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRxQyi1lDaTgYUMGrSb742gDbN-z6sK91sB6IKy89_gZCS9OITQ0xmrKew&s=10', '[]'),
-                    (130, 'كراميل ماكياتو (Caramel Macchiato)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/8gTnNLty/image.png', '[]'),
-                    (131, 'كرسبي برجر', 15, 23.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcShSbUfBQ3PuI3sWQBsJs3_PHKklP8-2rmdgrrOrx0mXEhutVNvxTOCGgw&s=10', '[{""name"":""عادي"",""price"":23},{""name"":""وجبة"",""price"":28}]'),
-                    (132, 'كريب (Crepe)', 10, 20.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS9a7AQsVAIH5BNvYOTgXUYYmh4ajEgxeyIDdF-5AsyAgNZqCbczIszwGo&s=10', '[]'),
-                    (133, 'كساديا', 14, 25.00, 'Pieces', '[]', 0, '{}', 'https://kitchen.sayidaty.net/uploads/small/a7/a74b1a44fc6c67ee4f874a02ae10f2a7_w750_h750.jpg', '[{""name"":""ساندويش"",""price"":25},{""name"":""وجبة"",""price"":30}]'),
-                    (134, 'كعكة باونتي', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/VYgbqW0g/image.png', '[]'),
-                    (135, 'كعكة دبي', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/B2nMGKBX/image.png', '[]'),
-                    (136, 'كعكة كرنشي', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/Dg70rc5G/image.png', '[]'),
-                    (137, 'كلاسيك بيف', 15, 25.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1568901346375-23c9450c58cd?q=80&w=400&auto=format&fit=crop', '[{""name"":""عادي"",""price"":25},{""name"":""وجبة"",""price"":30}]'),
-                    (138, 'كورتادو (Cortado)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RkFM1GZP/image.png', '[]'),
-                    (139, 'كوكتيل بوظة مكسرات', 8, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/G3RRzHqw/image.png', '[]'),
-                    (140, 'كوكتيل بينا كولادا', 8, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/GQxjK9D1/image.png', '[]'),
-                    (141, 'كوكتيل سادة', 8, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/QFqjT3QJ/image.png', '[]'),
-                    (142, 'كوكتيل فخفخينا', 8, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/QFqjT3QJ/image.png', '[]'),
-                    (143, 'كوكتيل فراولة بالحليب', 8, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/KzX66FKw/image.png', '[]'),
-                    (144, 'كوكتيل موز بالحليب', 8, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/r2F52Ndh/image.png', '[]'),
-                    (145, 'كوكيز', 10, 6.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/8g6c0WPK/image.png', '[]'),
-                    (146, 'كوكيز كيك', 10, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/BVj64cWT/image.png', '[]'),
-                    (147, 'كون بانا (Con Panna)', 1, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/sdY1FTS4/image.png', '[]'),
-                    (148, 'كيك ريد فيلفت', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (149, 'كيك ماتيلدا', 9, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1606313564200-e75d5e30476c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (150, 'كيكة العسل', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://cdn.shopify.com/s/files/1/0626/6165/6762/files/a__Honey-Cake-Medovik-9-Edit_480x480.webp?v=1671794669', '[]'),
-                    (151, 'لازانيا خضار', 12, 25.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR3WWFcDoFKdmjFb_ILHmK6WD-VaR_ldC51ezUrtdGvQ0jkZE8ziORb6DM&s=10', '[]'),
-                    (152, 'لازانيا مع لحمة', 12, 32.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSz8ErZQkeO9mgNl_67d6W53NwYc6cfFDtkdQ5kta9jm6GS28cd5TSife1y&s=10', '[]'),
-                    (153, 'لبنة', 19, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (154, 'لبنة كرات', 19, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (155, 'ما فن شوكولاتة', 10, 13.00, 'Pieces', '[]', 0, '{}', 'https://storage.googleapis.com/tm-zopsmart-uploads/320/20210907/380321_1-20210907-060154.png', '[]'),
-                    (156, 'ماكياتو (Macchiato)', 1, 7.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/NqQSK7n/image.png', '[]'),
-                    (157, 'مرتديلا', 19, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (158, 'مسحب', 14, 20.00, 'Pieces', '[]', 0, '{}', 'https://static.aljamila.com/styles/1100x732/public/2023-11/3031E9AA-6420-46A1-97A0-C06EBD634AAC.jpeg?h=82f92a78', '[{""name"":""ساندويش"",""price"":20},{""name"":""وجبة"",""price"":25}]'),
-                    (159, 'مكسيكي', 14, 20.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQU2OJ1nDmD863ay0uvO_8Q7XqaLEU5SuK4diqm-ALmEl5TCXPHHXPMaDum&s=10', '[{""name"":""ساندويش"",""price"":20},{""name"":""وجبة"",""price"":25}]'),
-                    (160, 'مناقيش جبنة', 19, 15.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (161, 'مناقيش زعتر', 19, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1533089860892-a7c6f0a88666?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (162, 'موس شوكليت كيك', 9, 17.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/BVP4p0MC/image.png', '[]'),
-                    (163, 'موكا (Mocha)', 1, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/bjw7pwj1/image.png', '[]'),
-                    (164, 'موهيتو أناناس (Pineapple)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1556881286-fc6915169721?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (165, 'موهيتو بابل جم (Bubble Gum)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/1Jh92byV/image.png', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (166, 'موهيتو باشن فروت (Passion Fruit)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1546173159-315724a31696?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (167, 'موهيتو بطيخ (Watermelon)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQxpiaQcJULqLtUvHNHjZTVfpoiYin2LjtAt0mSiutHWQP097fxekY5EG7C&s=10', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (168, 'موهيتو بلاك دايموند (Black Diamond)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://menus.balconycafesa.com/storage/photos/5fa5a755d75667056ebd2bda0e77946d.png', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (169, 'موهيتو بلو أنجل (Blue Angel)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/wF3b6Whd/image.png', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (170, 'موهيتو بلو بيري (Blueberry)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/wF3b6Whd/image.png', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (171, 'موهيتو بلو كوراساو (Blue Curacao)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/1Jh92byV/image.png', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (172, 'موهيتو جرينادين (Grenadine)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1497534446932-c925b458314e?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (173, 'موهيتو خوخ (Peach)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1536935338788-846bb9981813?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (174, 'موهيتو فراولة (Strawberry)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1497534446932-c925b458314e?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (175, 'موهيتو كرز (Cherry)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1514362545857-3bc16c4c7d1b?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (176, 'موهيتو كيوي (Kiwi)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1536935338788-846bb9981813?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (177, 'موهيتو ليتشي (Lychee)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1514362545857-3bc16c4c7d1b?q=80&w=400&auto=format&fit=crop', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (178, 'موهيتو ميكس بيري (Mixed Berries)', 6, 10.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTXzUQyjATHPKYt-2HdenkYPMxfD4lFC_DkHYPU9P0a2injhroz810BFug&s=10', '[{""name"":""صودا"",""price"":10},{""name"":""سبرايت"",""price"":10},{""name"":""بلو"",""price"":10},{""name"":""XL"",""price"":12}]'),
-                    (179, 'ميلك شيك أوريو (Oreo)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTBdQuVEWxMwX-gKlA8JPAu_6ljwAHAZHyLzNZAsk2QuNKe9A_lTM2kxyeC&s=10', '[]'),
-                    (180, 'ميلك شيك إسبريسو (Espresso)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRKgc_Mov3dnCp4RTl_MWfpX-MGmsS6P912c6PCgOf4Sw&s', '[]'),
-                    (181, 'ميلك شيك بابل جم (Bubble Gum)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1572490122747-3968b75cc699?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (182, 'ميلك شيك بستاشيو (Pistachio)', 5, 15.00, 'Pieces', '[]', 0, '{}', 'https://firebasestorage.googleapis.com/v0/b/menu-builder-saas.firebasestorage.app/o/meals%2FtpWzNN6zIZfn5yCFlxPa%2F1774756620481.png?alt=media&token=7f69cc9e-8b26-4321-87ba-6844210a7700', '[]'),
-                    (183, 'ميلك شيك بلو أنجل (Blue Angel)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/C5kfY05M/image.png', '[]'),
-                    (184, 'ميلك شيك بلو بيري (Blueberry)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/ym54PvbZ/image.png', '[]'),
-                    (185, 'ميلك شيك بيجلا (Begla)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1572490122747-3968b75cc699?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (186, 'ميلك شيك سيريلاك (Cerelac)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/vvs8vqqY/image.png', '[]'),
-                    (187, 'ميلك شيك فراولة (Strawberry)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1579954115545-a95591f28bfc?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (188, 'ميلك شيك كوتن كاندي (Cotton Candy)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/JwpFVLJt/image.png', '[]'),
-                    (189, 'ميلك شيك كورنيتو (Cornetto)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRg9aVvsSvI4Dj6Sh1i9cKNxdfDESLrUXYUotHm9P9V3TsEkrPbdzHeCu4&s=10', '[]'),
-                    (190, 'ميلك شيك لوتس (Lotus)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTXPNSbOLRuaKeOvhtsOViesefYIFrLOn65iN5znLskOAZ2ueY8xKotvUM&s=10', '[]'),
-                    (191, 'ميلك شيك ماتشا (Matcha)', 5, 15.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/TxTnL2hq/image.png', '[]'),
-                    (192, 'ميلك شيك نوتيلا (Nutella)', 5, 13.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/QvGkFrqS/image.png', '[]'),
-                    (193, 'ميني بان كيك', 10, 15.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcS6bLOxsgW5m1voUwIrV6hCUk7KCV9GKozCW4sLEfJlTAabZJJaCEgSZQE&s=10', '[]'),
-                    (194, 'نسكافيه (Nescafé)', 2, 8.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1541167760496-1628856ab772?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (195, 'نودلز', 12, 20.00, 'Pieces', '[]', 0, '{}', 'https://cdn.salla.sa/RAPoez/cdedf1a2-112b-439c-9bb0-342944414d5d-1000x859.61123110151-bewIC4HY8dcEQOG8Vx2XcxJDCD3E5W5XVsVtrxqL.png', '[]'),
-                    (196, 'نودلز مع دجاج', 12, 25.00, 'Pieces', '[]', 0, '{}', 'https://api.americangarden.us/wp-content/uploads/2024/02/chicken-noodles-1.jpg', '[]'),
-                    (197, 'هالابينو بيف', 15, 27.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRP5FK62hsgiKtvNBLEzJL_cyLD0Xs5f9WqbAAIXoAH6Tg_ZX9dVH3OeCwy&s=10', '[{""name"":""عادي"",""price"":27},{""name"":""وجبة"",""price"":32}]'),
-                    (198, 'هوت أوريو (Oreo Hot Drink)', 2, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/CStW8WF/image.png', '[]'),
-                    (199, 'هوت بستاشيو (Hot Pistachio)', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/STbTsTW/image.png', '[]'),
-                    (200, 'هوت سيريلاك (Hot Cerelac)', 2, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/SwjCqM4L/image.png', '[]'),
-                    (201, 'هوت شوكليت (Hot Chocolate)', 2, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/fd2353J9/image.png', '[]'),
-                    (202, 'هوت شوكليت إيطالي (Italian Hot Chocolate)', 2, 12.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/Xx7qZWcC/image.png', '[]'),
-                    (203, 'هوت لوتس (Lotus Hot Drink)', 2, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/HL09crms/image.png', '[]'),
-                    (204, 'هوت نوتيلا (Nutella Hot Drink)', 2, 10.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/27FMb5kf/image.png', '[]'),
-                    (205, 'وايت صوص', 14, 22.00, 'Pieces', '[]', 0, '{}', 'https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTeVv_C-qacXqOn4OLAhQZqv-GErZ-pyYyh8JOx2D4-0xMhSQYAPwXqV9fB&s=10', '[{""name"":""ساندويش"",""price"":22},{""name"":""وجبة"",""price"":27}]'),
-                    (206, 'وايت صوص بيف', 15, 28.00, 'Pieces', '[]', 0, '{}', 'https://res.cloudinary.com/dcajmvx30/image/upload/v1779286405/pos_products/qb15pixycg8behirrayx.jpg', '[{""name"":""عادي"",""price"":28},{""name"":""وجبة"",""price"":33}]'),
-                    (207, 'XL زيرو (XL Zero)', 4, 6.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1622543925917-763c34d1a86e?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (208, 'Blu زيرو (Blu Zero)', 4, 6.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1551024709-8f23befc6f87?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (209, 'كوكاكولا زيرو (Coca-Cola Zero)', 4, 5.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1622483767028-3f66f32aef97?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (210, 'مشروب Vida Yuzu', 4, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1513558161293-cdaf765ed2fd?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (211, 'Vida Original Citrus', 4, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1534353473418-4cfa6c56fd38?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (212, 'Vida Apple', 4, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1570831739435-660143a4e5d0?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (213, 'Vida Minty Lime', 4, 7.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1513558161293-cdaf765ed2fd?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (214, 'أناناس زيرو (Pineapple Zero)', 4, 6.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/nMn4cG28/image.png', '[]'),
-                    (215, 'مانجا زيرو (Mango Zero)', 4, 6.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/7dgf6vLg/image.png', '[]'),
-                    (216, 'فراولة زيرو (Strawberry Zero)', 4, 6.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/NgrQKsTk/image.png', '[]'),
-                    (217, 'مسفلورا زيرو (Passion Fruit Zero)', 4, 7.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/HDrJFV6J/image.png', '[]'),
-                    (218, 'آيس كوفي بدون سكر (Iced Coffee Zero)', 4, 8.00, 'Pieces', '[]', 0, '{}', 'https://images.unsplash.com/photo-1517701604599-bb29b565090c?q=80&w=400&auto=format&fit=crop', '[]'),
-                    (219, 'فانيلا لاتيه زيرو (Vanilla Latte Zero)', 4, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/RnSbXSS/image.png', '[]'),
-                    (220, 'كراميل لاتيه زيرو (Caramel Latte Zero)', 4, 8.00, 'Pieces', '[]', 0, '{}', 'https://i.ibb.co/8gTnNLty/image.png', '[]');", connection))
-                {
-                    insertProducts.ExecuteNonQuery();
-                }
+                System.Diagnostics.Debug.WriteLine($"Error during official menu migration: {ex.Message}");
+                return false;
             }
         }
 
@@ -1049,53 +1159,115 @@ namespace DoubleShoter.DataAccess
 
         public static void SaveUser(User user)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            string normalizedPin = NumberParser.NormalizeDigits(user.Pin);
+            if (string.IsNullOrWhiteSpace(normalizedPin) || normalizedPin.Length < 4 || normalizedPin.Length > 8 || !normalizedPin.All(char.IsAsciiDigit))
             {
-                connection.Open();
-                string sql = user.Id == 0 
-                    ? "INSERT INTO users (username, pin, role, rating, evaluationNotes) VALUES (@username, @pin, @role, @rating, @notes)" 
-                    : "UPDATE users SET username = @username, pin = @pin, role = @role, rating = @rating, evaluationNotes = @notes WHERE id = @id";
-                using (var cmd = new SqliteCommand(sql, connection))
+                throw new ArgumentException("رمز الدخول (PIN) يجب أن يتكون من 4 إلى 8 أرقام إنجليزية فقط.");
+            }
+            user.Pin = normalizedPin;
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // Prevent PIN prefix collisions (e.g. '1234' locking out '123456') and duplicates
+                using (var pinCheck = new SqliteCommand("SELECT id, username, pin FROM users WHERE id != @id", connection, transaction))
                 {
-                    if (user.Id != 0)
+                    pinCheck.Parameters.AddWithValue("@id", user.Id);
+                    using var r = pinCheck.ExecuteReader();
+                    while (r.Read())
                     {
-                        cmd.Parameters.AddWithValue("@id", user.Id);
+                        string existingPin = r.GetString(2);
+                        if (existingPin == normalizedPin)
+                            throw new InvalidOperationException("رمز الدخول (PIN) مستخدم بالفعل لموظف آخر.");
+                        if (existingPin.StartsWith(normalizedPin, StringComparison.Ordinal) || normalizedPin.StartsWith(existingPin, StringComparison.Ordinal))
+                            throw new InvalidOperationException($"رمز الدخول يتعارض مع بداية رمز الموظف ({r.GetString(1)}). يرجى اختيار رمز مختلف.");
                     }
-                    cmd.Parameters.AddWithValue("@username", user.Username);
+                }
+
+                // Prevent demoting the sole remaining Admin (permanent system lockout)
+                if (user.Id != 0 && !string.Equals(user.Role, "Admin", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var adminCheck = new SqliteCommand("SELECT COUNT(*) FROM users WHERE role = 'Admin' AND id != @id", connection, transaction);
+                    adminCheck.Parameters.AddWithValue("@id", user.Id);
+                    long otherAdmins = Convert.ToInt64(adminCheck.ExecuteScalar() ?? 0L);
+                    if (otherAdmins == 0)
+                    {
+                        throw new InvalidOperationException("لا يمكن تغيير صلاحية المدير الوحيد في النظام لتفادي إغلاق لوحة الإدارة.");
+                    }
+                }
+
+                string sql = user.Id == 0
+                    ? "INSERT INTO users (username, pin, role, rating, evaluationNotes) VALUES (@username, @pin, @role, @rating, @notes)"
+                    : "UPDATE users SET username = @username, pin = @pin, role = @role, rating = @rating, evaluationNotes = @notes WHERE id = @id";
+                using (var cmd = new SqliteCommand(sql, connection, transaction))
+                {
+                    if (user.Id != 0) cmd.Parameters.AddWithValue("@id", user.Id);
+                    cmd.Parameters.AddWithValue("@username", user.Username.Trim());
                     cmd.Parameters.AddWithValue("@pin", user.Pin);
                     cmd.Parameters.AddWithValue("@role", user.Role);
                     cmd.Parameters.AddWithValue("@rating", user.Rating);
                     cmd.Parameters.AddWithValue("@notes", (object?)user.EvaluationNotes ?? DBNull.Value);
                     cmd.ExecuteNonQuery();
                 }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void UpdateUserEvaluation(int userId, double rating, string notes)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
-            {
-                connection.Open();
-                using (var cmd = new SqliteCommand("UPDATE users SET rating = @rating, evaluationNotes = @notes WHERE id = @id", connection))
-                {
-                    cmd.Parameters.AddWithValue("@id", userId);
-                    cmd.Parameters.AddWithValue("@rating", rating);
-                    cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
-                    cmd.ExecuteNonQuery();
-                }
-            }
+            using var connection = OpenConnection();
+            using var cmd = new SqliteCommand("UPDATE users SET rating = @rating, evaluationNotes = @notes WHERE id = @id", connection);
+            cmd.Parameters.AddWithValue("@id", userId);
+            cmd.Parameters.AddWithValue("@rating", rating);
+            cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
+            cmd.ExecuteNonQuery();
         }
 
         public static void DeleteUser(int userId)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var cmd = new SqliteCommand("DELETE FROM users WHERE id = @id", connection))
+                using (var adminCheck = new SqliteCommand("SELECT role FROM users WHERE id = @id", connection, transaction))
+                {
+                    adminCheck.Parameters.AddWithValue("@id", userId);
+                    var role = adminCheck.ExecuteScalar() as string;
+                    if (string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase))
+                    {
+                        using var cntCmd = new SqliteCommand("SELECT COUNT(*) FROM users WHERE role = 'Admin' AND id != @id", connection, transaction);
+                        cntCmd.Parameters.AddWithValue("@id", userId);
+                        if (Convert.ToInt64(cntCmd.ExecuteScalar() ?? 0L) == 0)
+                            throw new InvalidOperationException("لا يمكن حذف المدير الوحيد في النظام.");
+                    }
+                }
+
+                using (var shiftCheck = new SqliteCommand("SELECT COUNT(*) FROM shifts WHERE cashierId = @id AND status = 'Open'", connection, transaction))
+                {
+                    shiftCheck.Parameters.AddWithValue("@id", userId);
+                    if (Convert.ToInt64(shiftCheck.ExecuteScalar() ?? 0L) > 0)
+                        throw new InvalidOperationException("لا يمكن حذف موظف يمتلك وردية مفتوحة حالياً. يرجى إغلاق الوردية أولاً.");
+                }
+
+                using (var cmd = new SqliteCommand("DELETE FROM users WHERE id = @id", connection, transaction))
                 {
                     cmd.Parameters.AddWithValue("@id", userId);
                     cmd.ExecuteNonQuery();
                 }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
         #endregion
@@ -1270,34 +1442,18 @@ namespace DoubleShoter.DataAccess
 
                     if (existingProdId == 0)
                     {
-                        using (var insertCmd = new SqliteCommand(@"
+                        using var insertCmd = new SqliteCommand(@"
                             INSERT INTO products (nameAr, categoryId, price, unit, modifiersJson, isArchived, recipeJson, imagePath, sizesJson)
-                            VALUES (@name, @catId, @price, 'Pieces', @mods, 0, '{}', @imagePath, @sizesJson)", connection))
-                        {
-                            insertCmd.Parameters.AddWithValue("@name", p.Name);
-                            insertCmd.Parameters.AddWithValue("@catId", categoryId);
-                            insertCmd.Parameters.AddWithValue("@price", p.BasePrice);
-                            insertCmd.Parameters.AddWithValue("@mods", modsJson);
-                            insertCmd.Parameters.AddWithValue("@imagePath", p.ImageUrl);
-                            insertCmd.Parameters.AddWithValue("@sizesJson", sizesJson);
-                            insertCmd.ExecuteNonQuery();
-                        }
+                            VALUES (@name, @catId, @price, 'Pieces', @mods, 0, '{}', @imagePath, @sizesJson)", connection);
+                        insertCmd.Parameters.AddWithValue("@name", p.Name);
+                        insertCmd.Parameters.AddWithValue("@catId", categoryId);
+                        insertCmd.Parameters.AddWithValue("@price", p.BasePrice);
+                        insertCmd.Parameters.AddWithValue("@mods", modsJson);
+                        insertCmd.Parameters.AddWithValue("@imagePath", p.ImageUrl);
+                        insertCmd.Parameters.AddWithValue("@sizesJson", sizesJson);
+                        insertCmd.ExecuteNonQuery();
                     }
-                    else
-                    {
-                        using (var updateCmd = new SqliteCommand(@"
-                            UPDATE products 
-                            SET categoryId = @catId, price = @price, imagePath = @imagePath, sizesJson = @sizesJson, isArchived = 0 
-                            WHERE id = @id", connection))
-                        {
-                            updateCmd.Parameters.AddWithValue("@id", existingProdId);
-                            updateCmd.Parameters.AddWithValue("@catId", categoryId);
-                            updateCmd.Parameters.AddWithValue("@price", p.BasePrice);
-                            updateCmd.Parameters.AddWithValue("@imagePath", p.ImageUrl);
-                            updateCmd.Parameters.AddWithValue("@sizesJson", sizesJson);
-                            updateCmd.ExecuteNonQuery();
-                        }
-                    }
+                    // Never overwrite existing fridge drinks — preserves owner price, image, and archive edits!
                 }
             }
 
@@ -1561,135 +1717,139 @@ namespace DoubleShoter.DataAccess
 
         public static void DeleteTable(int id)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                using (var checkCmd = new SqliteCommand("SELECT status FROM tables WHERE id = @id", connection, transaction))
                 {
-                    try
+                    checkCmd.Parameters.AddWithValue("@id", id);
+                    var status = checkCmd.ExecuteScalar() as string;
+                    if (string.Equals(status, "Occupied", StringComparison.OrdinalIgnoreCase))
                     {
-                        using (var cmd = new SqliteCommand("DELETE FROM tables WHERE id = @id", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@id", id);
-                            cmd.ExecuteNonQuery();
-                        }
-
-
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
+                        throw new InvalidOperationException("لا يمكن حذف طاولة مشغولة حالياً. يرجى إغلاق الطلب أو نقله أولاً.");
                     }
                 }
+
+                using (var cmd = new SqliteCommand("DELETE FROM tables WHERE id = @id", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@id", id);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
 
         public static Order OpenTable(int tableId, int cashierId)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                // Verify table exists and check if already occupied
+                using (var checkCmd = new SqliteCommand("SELECT status, currentOrderId FROM tables WHERE id = @tableId", connection, transaction))
                 {
-                    try
+                    checkCmd.Parameters.AddWithValue("@tableId", tableId);
+                    using var reader = checkCmd.ExecuteReader();
+                    if (!reader.Read())
                     {
-                        // Check if table is already occupied
-                        using (var checkCmd = new SqliteCommand("SELECT status, currentOrderId FROM tables WHERE id = @tableId", connection, transaction))
-                        {
-                            checkCmd.Parameters.AddWithValue("@tableId", tableId);
-                            using (var reader = checkCmd.ExecuteReader())
-                            {
-                                if (reader.Read())
-                                {
-                                    string status = reader.GetString(0);
-                                    if (status == "Occupied" && !reader.IsDBNull(1))
-                                    {
-                                        int existingOrderId = reader.GetInt32(1);
-                                        transaction.Commit();
-                                        return GetOrder(existingOrderId) ?? new Order { Id = existingOrderId, TableId = tableId, CashierId = cashierId, Status = "Active" };
-                                    }
-                                }
-                            }
-                        }
-
-                        // 1. Create active order
-                        long orderId = 0;
-                        string createdAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO orders (tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt) 
-                            VALUES (@tableId, @cashierId, '[]', 0, 'Cash', 'Active', @createdAt);
-                            SELECT last_insert_rowid();", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@tableId", tableId);
-                            cmd.Parameters.AddWithValue("@cashierId", cashierId);
-                            cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
-                            orderId = (long)(cmd.ExecuteScalar() ?? 0L);
-                        }
-
-                        // 2. Set table status to Occupied
-                        using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Occupied', currentOrderId = @orderId WHERE id = @tableId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@orderId", orderId);
-                            cmd.Parameters.AddWithValue("@tableId", tableId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        transaction.Commit();
-
-                        return new Order
-                        {
-                            Id = (int)orderId,
-                            TableId = tableId,
-                            CashierId = cashierId,
-                            ItemsJson = "[]",
-                            Total = 0,
-                            Discount = 0,
-                            PaymentMethod = "Cash",
-                            Status = "Active",
-                            CreatedAt = ParseDateTimeSafely(createdAtStr)
-                        };
+                        throw new InvalidOperationException($"الطاولة المطلوبة (#{tableId}) غير موجودة.");
                     }
-                    catch
+
+                    string status = reader.GetString(0);
+                    if (status == "Occupied" && !reader.IsDBNull(1))
                     {
-                        transaction.Rollback();
-                        throw;
+                        long existingId64 = reader.GetInt64(1);
+                        if (existingId64 > 0 && existingId64 <= int.MaxValue)
+                        {
+                            int existingOrderId = (int)existingId64;
+                            transaction.Commit();
+                            return GetOrder(existingOrderId) ?? new Order { Id = existingOrderId, TableId = tableId, CashierId = cashierId, Status = "Active" };
+                        }
                     }
                 }
+
+                int? activeShiftId = GetActiveShiftIdInternal(connection, transaction);
+                long orderId = 0;
+                string createdAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO orders (tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, shiftId) 
+                    VALUES (@tableId, @cashierId, '[]', 0, 'Cash', 'Active', @createdAt, @shiftId);
+                    SELECT last_insert_rowid();", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@tableId", tableId);
+                    cmd.Parameters.AddWithValue("@cashierId", cashierId);
+                    cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
+                    cmd.Parameters.AddWithValue("@shiftId", (object?)activeShiftId ?? DBNull.Value);
+                    orderId = (long)(cmd.ExecuteScalar() ?? 0L);
+                }
+
+                using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Occupied', currentOrderId = @orderId WHERE id = @tableId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.Parameters.AddWithValue("@tableId", tableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+
+                return new Order
+                {
+                    Id = (int)orderId,
+                    TableId = tableId,
+                    CashierId = cashierId,
+                    ShiftId = activeShiftId,
+                    ItemsJson = "[]",
+                    Total = 0,
+                    Discount = 0,
+                    PaymentMethod = "Cash",
+                    Status = "Active",
+                    CreatedAt = ParseDateTimeSafely(createdAtStr)
+                };
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void UpdateActiveOrderItems(int orderId, List<OrderItem> items, double total, double discount, string? notes = null)
         {
-            string itemsJson = JsonSerializer.Serialize(items);
-            using (var connection = new SqliteConnection(ConnectionString))
-            {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
-                {
-                    try
-                    {
-                        using (var cmd = new SqliteCommand("UPDATE orders SET itemsJson = @items, total = @total, discount = @discount, notes = @notes WHERE id = @orderId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@items", itemsJson);
-                            cmd.Parameters.AddWithValue("@total", total);
-                            cmd.Parameters.AddWithValue("@discount", discount);
-                            cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
-                            cmd.Parameters.AddWithValue("@orderId", orderId);
-                            cmd.ExecuteNonQuery();
-                        }
+            if (!double.IsFinite(total) || total < 0) total = 0;
+            if (!double.IsFinite(discount) || discount < 0) discount = 0;
+            double subtotal = items.Sum(i => i.Price * i.Quantity);
+            double clampedDiscount = Math.Min(discount, Math.Max(0, subtotal));
+            double safeTotal = Math.Max(0, Math.Round(subtotal - clampedDiscount, 2));
 
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+            string itemsJson = JsonSerializer.Serialize(items);
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                using (var cmd = new SqliteCommand("UPDATE orders SET itemsJson = @items, total = @total, discount = @discount, notes = @notes WHERE id = @orderId AND status = 'Active'", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@items", itemsJson);
+                    cmd.Parameters.AddWithValue("@total", safeTotal);
+                    cmd.Parameters.AddWithValue("@discount", Math.Round(clampedDiscount, 2));
+                    cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.ExecuteNonQuery();
                 }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
@@ -1728,157 +1888,396 @@ namespace DoubleShoter.DataAccess
 
         public static void CloseTableAndPay(int tableId, int orderId, string paymentMethod, int cashierId, int? debtorId = null, string? debtNotes = null)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && !debtorId.HasValue)
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                throw new ArgumentException("لا يمكن إغلاق الفاتورة كدين بدون تحديد اسم المدين.", nameof(debtorId));
+            }
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // 1. Atomic idempotency guard: transition Active -> Completed first!
+                int? activeShiftId = GetActiveShiftIdInternal(connection, transaction);
+                string completedAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                int affected;
+                using (var cmd = new SqliteCommand(@"
+                    UPDATE orders 
+                    SET status = 'Completed', paymentMethod = @payment, completedAt = @completedAt, cashierId = @cashierId, shiftId = @shiftId
+                    WHERE id = @orderId AND status = 'Active'", connection, transaction))
                 {
-                    try
+                    cmd.Parameters.AddWithValue("@payment", paymentMethod);
+                    cmd.Parameters.AddWithValue("@completedAt", completedAtStr);
+                    cmd.Parameters.AddWithValue("@cashierId", cashierId);
+                    cmd.Parameters.AddWithValue("@shiftId", (object?)activeShiftId ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    affected = cmd.ExecuteNonQuery();
+                }
+
+                if (affected == 0)
+                {
+                    // Already closed/cancelled — do NOT double-deduct inventory or insert duplicate debt!
+                    transaction.Rollback();
+                    return;
+                }
+
+                // 2. Read items & total to deduct inventory once and record debt
+                string itemsJson = "[]";
+                double orderTotal = 0;
+                using (var cmd = new SqliteCommand("SELECT itemsJson, total FROM orders WHERE id = @orderId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    using var reader = cmd.ExecuteReader();
+                    if (reader.Read())
                     {
-                        // 1. Get Order items to deduct stock
-                        Order? order = null;
-                        using (var cmd = new SqliteCommand("SELECT itemsJson FROM orders WHERE id = @orderId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@orderId", orderId);
-                            var json = cmd.ExecuteScalar() as string;
-                            if (json != null)
-                            {
-                                order = new Order { ItemsJson = json };
-                            }
-                        }
-
-                        if (order != null)
-                        {
-                            var items = JsonSerializer.Deserialize<List<OrderItem>>(order.ItemsJson) ?? new List<OrderItem>();
-                            
-                            // Deduct Stock
-                            foreach (var item in items)
-                            {
-                                if (item.ProductId <= 0) continue; // Skip virtual/custom products
-
-                                // Get product recipe
-                                string recipeJson = "";
-                                using (var cmd = new SqliteCommand("SELECT recipeJson FROM products WHERE id = @prodId", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@prodId", item.ProductId);
-                                    recipeJson = (cmd.ExecuteScalar() as string) ?? "{}";
-                                }
-
-                                var recipe = JsonSerializer.Deserialize<Dictionary<string, double>>(recipeJson);
-                                if (recipe != null)
-                                {
-                                    foreach (var kvp in recipe)
-                                    {
-                                        if (int.TryParse(kvp.Key, out int ingredientId))
-                                        {
-                                            double totalDeduction = kvp.Value * item.Quantity;
-                                            using (var cmd = new SqliteCommand("UPDATE inventory SET stockLevel = stockLevel - @deduction WHERE id = @id", connection, transaction))
-                                            {
-                                                cmd.Parameters.AddWithValue("@deduction", totalDeduction);
-                                                cmd.Parameters.AddWithValue("@id", ingredientId);
-                                                cmd.ExecuteNonQuery();
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // 2. Mark order completed and update cashier
-                        string completedAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                        using (var cmd = new SqliteCommand(@"
-                            UPDATE orders 
-                            SET status = 'Completed', paymentMethod = @payment, completedAt = @completedAt, cashierId = @cashierId
-                            WHERE id = @orderId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@payment", paymentMethod);
-                            cmd.Parameters.AddWithValue("@completedAt", completedAtStr);
-                            cmd.Parameters.AddWithValue("@cashierId", cashierId);
-                            cmd.Parameters.AddWithValue("@orderId", orderId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        // If payment is Debt and debtorId is specified, insert into debts table
-                        if (paymentMethod == "Debt" && debtorId.HasValue)
-                        {
-                            double orderTotal = 0;
-                            using (var cmd = new SqliteCommand("SELECT total FROM orders WHERE id = @orderId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@orderId", orderId);
-                                orderTotal = Convert.ToDouble(cmd.ExecuteScalar() ?? 0.0);
-                            }
-
-                            using (var cmd = new SqliteCommand(@"
-                                INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
-                                VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
-                                cmd.Parameters.AddWithValue("@orderId", orderId);
-                                cmd.Parameters.AddWithValue("@amount", orderTotal);
-                                cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
-                                cmd.Parameters.AddWithValue("@createdAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-
-                        // 3. Reset table status to Free
-                        using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@tableId", tableId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
+                        itemsJson = reader.IsDBNull(0) ? "[]" : reader.GetString(0);
+                        orderTotal = reader.IsDBNull(1) ? 0.0 : reader.GetDouble(1);
                     }
                 }
+
+                var items = JsonSerializer.Deserialize<List<OrderItem>>(itemsJson) ?? new List<OrderItem>();
+                DeductInventoryForItems(connection, transaction, items);
+
+                // 3. If payment is Debt, insert into debts table
+                if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && debtorId.HasValue)
+                {
+                    using var cmd = new SqliteCommand(@"
+                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
+                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction);
+                    cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.Parameters.AddWithValue("@amount", Math.Round(Math.Max(0, orderTotal), 2));
+                    cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@createdAt", completedAtStr);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 4. Reset table status to Free (if tableId > 0)
+                if (tableId > 0)
+                {
+                    using var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction);
+                    cmd.Parameters.AddWithValue("@tableId", tableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void CancelActiveOrderAndFreeTable(int tableId, int? orderId)
         {
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                if (orderId.HasValue)
+                {
+                    string completedAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                    using var cmd = new SqliteCommand(@"
+                        UPDATE orders 
+                        SET status = 'Cancelled', completedAt = @completedAt 
+                        WHERE id = @orderId AND status = 'Active'", connection, transaction);
+                    cmd.Parameters.AddWithValue("@completedAt", completedAtStr);
+                    cmd.Parameters.AddWithValue("@orderId", orderId.Value);
+                    cmd.ExecuteNonQuery();
+                }
+
+                using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@tableId", tableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
+        }
+
+        public static void TransferTable(int sourceTableId, int targetTableId, int orderId, int userId, string cashierName, int sourceTableNum, int targetTableNum)
+        {
+            if (sourceTableId == targetTableId)
+                throw new InvalidOperationException("لا يمكن نقل الطاولة إلى نفس الطاولة.");
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // Verify target table is Free (prevents overwriting an occupied table and orphaning its order)
+                using (var checkTarget = new SqliteCommand("SELECT status, currentOrderId FROM tables WHERE id = @targetTableId", connection, transaction))
+                {
+                    checkTarget.Parameters.AddWithValue("@targetTableId", targetTableId);
+                    using var reader = checkTarget.ExecuteReader();
+                    if (!reader.Read())
+                        throw new InvalidOperationException("الطاولة المستهدفة غير موجودة.");
+                    string status = reader.GetString(0);
+                    if (!string.Equals(status, "Free", StringComparison.OrdinalIgnoreCase) || !reader.IsDBNull(1))
+                        throw new InvalidOperationException($"الطاولة المستهدفة ({targetTableNum}) مشغولة بالفعل. استخدم دمج الطاولات بدلاً من النقل.");
+                }
+
+                // 1. Move active order to target table (must still be Active)
+                using (var cmd = new SqliteCommand("UPDATE orders SET tableId = @targetTableId WHERE id = @orderId AND status = 'Active'", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@targetTableId", targetTableId);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    if (cmd.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException("الطلب المصدر لم يعد نشطاً.");
+                }
+
+                // 2. Free source table
+                using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @sourceTableId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@sourceTableId", sourceTableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 3. Occupy target table
+                using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Occupied', currentOrderId = @orderId WHERE id = @targetTableId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.Parameters.AddWithValue("@targetTableId", targetTableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 4. Log Action
+                string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand("INSERT INTO audit_logs (userId, username, action, details, createdAt) VALUES (@userId, @username, @action, @details, @createdAt)", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@userId", userId);
+                    cmd.Parameters.AddWithValue("@username", cashierName);
+                    cmd.Parameters.AddWithValue("@action", "نقل طاولة");
+                    cmd.Parameters.AddWithValue("@details", $"تم نقل الطلب من طاولة {sourceTableNum} إلى طاولة {targetTableNum}");
+                    cmd.Parameters.AddWithValue("@createdAt", nowStr);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
+        }
+
+        public static Order MergeTables(int sourceTableId, int targetTableId, int sourceOrderId, int targetOrderId, int userId, string cashierName, int sourceTableNum, int targetTableNum)
+        {
+            if (sourceTableId == targetTableId || sourceOrderId == targetOrderId)
+                throw new InvalidOperationException("لا يمكن دمج الطاولة مع نفسها.");
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // 1. Read source order (including discount & status!)
+                string sourceItemsJson = "[]";
+                string sourceNotes = "";
+                double sourceDiscount = 0;
+                using (var cmd = new SqliteCommand("SELECT itemsJson, notes, discount, status FROM orders WHERE id = @sourceOrderId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@sourceOrderId", sourceOrderId);
+                    using var reader = cmd.ExecuteReader();
+                    if (!reader.Read() || !string.Equals(reader.GetString(3), "Active", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("طلب الطاولة المصدر غير نشط.");
+                    sourceItemsJson = reader.GetString(0);
+                    sourceNotes = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    sourceDiscount = reader.IsDBNull(2) ? 0 : reader.GetDouble(2);
+                }
+
+                // 2. Read target order
+                string targetItemsJson = "[]";
+                string targetNotes = "";
+                double targetDiscount = 0;
+                using (var cmd = new SqliteCommand("SELECT itemsJson, notes, discount, status FROM orders WHERE id = @targetOrderId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@targetOrderId", targetOrderId);
+                    using var reader = cmd.ExecuteReader();
+                    if (!reader.Read() || !string.Equals(reader.GetString(3), "Active", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("طلب الطاولة المستهدفة غير نشط.");
+                    targetItemsJson = reader.GetString(0);
+                    targetNotes = reader.IsDBNull(1) ? "" : reader.GetString(1);
+                    targetDiscount = reader.IsDBNull(2) ? 0 : reader.GetDouble(2);
+                }
+
+                var sourceItems = JsonSerializer.Deserialize<List<OrderItem>>(sourceItemsJson) ?? new List<OrderItem>();
+                var targetItems = JsonSerializer.Deserialize<List<OrderItem>>(targetItemsJson) ?? new List<OrderItem>();
+
+                // 3. Merge items intelligently (never merge virtual ProductId <= 0 items; match Price!)
+                foreach (var sItem in sourceItems)
+                {
+                    var existing = sItem.ProductId > 0
+                        ? targetItems.FirstOrDefault(t =>
+                            t.ProductId == sItem.ProductId &&
+                            Math.Abs(t.Price - sItem.Price) < 0.001 &&
+                            (t.SelectedSize ?? "") == (sItem.SelectedSize ?? "") &&
+                            (t.Modifiers ?? "") == (sItem.Modifiers ?? "") &&
+                            (t.Note ?? "") == (sItem.Note ?? ""))
+                        : null;
+
+                    if (existing != null)
+                    {
+                        existing.Quantity += sItem.Quantity;
+                    }
+                    else
+                    {
+                        targetItems.Add(sItem);
+                    }
+                }
+
+                double subtotal = targetItems.Sum(i => i.Price * i.Quantity);
+                double combinedDiscount = Math.Round(Math.Min(Math.Max(0, subtotal), Math.Max(0, targetDiscount) + Math.Max(0, sourceDiscount)), 2);
+                double newTotal = Math.Max(0, Math.Round(subtotal - combinedDiscount, 2));
+                string combinedNotes = string.Join(" | ", new[] { targetNotes, sourceNotes }.Where(s => !string.IsNullOrWhiteSpace(s)));
+                string newItemsJson = JsonSerializer.Serialize(targetItems);
+
+                // 4. Update target order (persist combinedDiscount!)
+                using (var cmd = new SqliteCommand(@"
+                    UPDATE orders 
+                    SET itemsJson = @itemsJson, total = @total, discount = @discount, notes = @notes 
+                    WHERE id = @targetOrderId AND status = 'Active'", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@itemsJson", newItemsJson);
+                    cmd.Parameters.AddWithValue("@total", newTotal);
+                    cmd.Parameters.AddWithValue("@discount", combinedDiscount);
+                    cmd.Parameters.AddWithValue("@notes", combinedNotes);
+                    cmd.Parameters.AddWithValue("@targetOrderId", targetOrderId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 5. Mark source order as Merged
+                string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand(@"
+                    UPDATE orders 
+                    SET status = 'Merged', completedAt = @completedAt 
+                    WHERE id = @sourceOrderId AND status = 'Active'", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@completedAt", nowStr);
+                    cmd.Parameters.AddWithValue("@sourceOrderId", sourceOrderId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 6. Free source table
+                using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @sourceTableId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@sourceTableId", sourceTableId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 7. Log Action
+                using (var cmd = new SqliteCommand("INSERT INTO audit_logs (userId, username, action, details, createdAt) VALUES (@userId, @username, @action, @details, @createdAt)", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@userId", userId);
+                    cmd.Parameters.AddWithValue("@username", cashierName);
+                    cmd.Parameters.AddWithValue("@action", "دمج طاولات");
+                    cmd.Parameters.AddWithValue("@details", $"تم دمج طلب طاولة {sourceTableNum} مع طاولة {targetTableNum} بمجموع {newTotal:F2} ₪ (خصم {combinedDiscount:F2} ₪)");
+                    cmd.Parameters.AddWithValue("@createdAt", nowStr);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+
+                return new Order
+                {
+                    Id = targetOrderId,
+                    TableId = targetTableId,
+                    TableNumber = targetTableNum,
+                    CashierId = userId,
+                    ItemsJson = newItemsJson,
+                    Total = newTotal,
+                    Discount = combinedDiscount,
+                    Notes = combinedNotes,
+                    Status = "Active"
+                };
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
+            }
+        }
+
+        public static Order OpenTakeawayOrder(int cashierId, string? notes = "طلب سفري")
+        {
             using (var connection = new SqliteConnection(ConnectionString))
             {
                 connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                string createdAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO orders (tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, notes) 
+                    VALUES (0, @cashierId, '[]', 0, 'Cash', 'Active', @createdAt, @notes);
+                    SELECT last_insert_rowid();", connection))
                 {
-                    try
+                    cmd.Parameters.AddWithValue("@cashierId", cashierId);
+                    cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
+                    cmd.Parameters.AddWithValue("@notes", (object?)notes ?? "طلب سفري");
+                    long orderId = (long)(cmd.ExecuteScalar() ?? 0L);
+
+                    return new Order
                     {
-                        if (orderId.HasValue)
-                        {
-                            // 1. Mark order as Cancelled
-                            string completedAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                            using (var cmd = new SqliteCommand(@"
-                                UPDATE orders 
-                                SET status = 'Cancelled', completedAt = @completedAt 
-                                WHERE id = @orderId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@completedAt", completedAtStr);
-                                cmd.Parameters.AddWithValue("@orderId", orderId.Value);
-                                cmd.ExecuteNonQuery();
-                            }
+                        Id = (int)orderId,
+                        TableId = 0,
+                        CashierId = cashierId,
+                        ItemsJson = "[]",
+                        Total = 0,
+                        Discount = 0,
+                        PaymentMethod = "Cash",
+                        Status = "Active",
+                        CreatedAt = ParseDateTimeSafely(createdAtStr),
+                        Notes = notes ?? "طلب سفري"
+                    };
+                }
+            }
+        }
 
-                        }
-
-                        // 2. Reset table status to Free
-                        using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@tableId", tableId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        transaction.Commit();
-                    }
-                    catch
+        public static List<Order> GetActiveTakeawayOrders()
+        {
+            var list = new List<Order>();
+            using (var connection = new SqliteConnection(ConnectionString))
+            {
+                connection.Open();
+                using (var cmd = new SqliteCommand("SELECT id, tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, discount, notes FROM orders WHERE tableId = 0 AND status = 'Active' ORDER BY id ASC", connection))
+                using (var reader = cmd.ExecuteReader())
+                {
+                    while (reader.Read())
                     {
-                        transaction.Rollback();
-                        throw;
+                        list.Add(new Order
+                        {
+                            Id = reader.GetInt32(0),
+                            TableId = reader.GetInt32(1),
+                            CashierId = reader.GetInt32(2),
+                            ItemsJson = reader.GetString(3),
+                            Total = reader.GetDouble(4),
+                            PaymentMethod = reader.GetString(5),
+                            Status = reader.GetString(6),
+                            CreatedAt = ParseDateTimeSafely(reader.GetString(7)),
+                            Discount = reader.IsDBNull(8) ? 0 : reader.GetDouble(8),
+                            Notes = reader.IsDBNull(9) ? "" : reader.GetString(9)
+                        });
                     }
+                }
+            }
+            return list;
+        }
+
+        public static void CancelTakeawayOrder(int orderId)
+        {
+            using (var connection = new SqliteConnection(ConnectionString))
+            {
+                connection.Open();
+                string completedAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand("UPDATE orders SET status = 'Cancelled', completedAt = @completedAt WHERE id = @orderId AND tableId = 0", connection))
+                {
+                    cmd.Parameters.AddWithValue("@completedAt", completedAtStr);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.ExecuteNonQuery();
                 }
             }
         }
@@ -1911,89 +2310,157 @@ namespace DoubleShoter.DataAccess
 
         public static void OpenShift(int cashierId, double startingCash)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            if (!double.IsFinite(startingCash) || startingCash < 0)
+                throw new ArgumentException("المبلغ الافتتاحي غير صالح.", nameof(startingCash));
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+                // Cleanly close any previous orphan open shifts WITH computed expectedCash so reports never show 0
+                var orphanShifts = new List<(int Id, string StartTime, double StartingCash)>();
+                using (var findOld = new SqliteCommand("SELECT id, startTime, startingCash FROM shifts WHERE status = 'Open'", connection, transaction))
+                using (var r = findOld.ExecuteReader())
                 {
-                    try
-                    {
-                        string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-
-                        // Ensure any previous unclosed orphan open shifts are cleanly closed
-                        using (var closeOldCmd = new SqliteCommand("UPDATE shifts SET status = 'Closed', endTime = @now WHERE status = 'Open'", connection, transaction))
-                        {
-                            closeOldCmd.Parameters.AddWithValue("@now", nowStr);
-                            closeOldCmd.ExecuteNonQuery();
-                        }
-
-                        long shiftId = 0;
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO shifts (cashierId, startTime, startingCash, status) 
-                            VALUES (@cashierId, @start, @cash, 'Open');
-                            SELECT last_insert_rowid();", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@cashierId", cashierId);
-                            cmd.Parameters.AddWithValue("@start", nowStr);
-                            cmd.Parameters.AddWithValue("@cash", startingCash);
-                            shiftId = (long)(cmd.ExecuteScalar() ?? 0L);
-                        }
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+                    while (r.Read())
+                        orphanShifts.Add((r.GetInt32(0), r.GetString(1), r.GetDouble(2)));
                 }
+
+                foreach (var old in orphanShifts)
+                {
+                    double oldCash = 0, oldDebtCash = 0, oldExp = 0;
+                    using (var c1 = new SqliteCommand(@"
+                        SELECT COALESCE(SUM(total), 0.0) FROM orders
+                        WHERE status = 'Completed' AND paymentMethod = 'Cash'
+                          AND (shiftId = @sid OR (shiftId IS NULL AND completedAt >= @start AND completedAt <= @end))", connection, transaction))
+                    {
+                        c1.Parameters.AddWithValue("@sid", old.Id);
+                        c1.Parameters.AddWithValue("@start", old.StartTime);
+                        c1.Parameters.AddWithValue("@end", nowStr);
+                        oldCash = Convert.ToDouble(c1.ExecuteScalar() ?? 0.0);
+                    }
+                    using (var c2 = new SqliteCommand("SELECT COALESCE(SUM(amountPaid), 0.0) FROM debt_payments WHERE shiftId = @sid AND paymentMethod = 'Cash'", connection, transaction))
+                    {
+                        c2.Parameters.AddWithValue("@sid", old.Id);
+                        oldDebtCash = Convert.ToDouble(c2.ExecuteScalar() ?? 0.0);
+                    }
+                    using (var c3 = new SqliteCommand("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE shiftId = @sid", connection, transaction))
+                    {
+                        c3.Parameters.AddWithValue("@sid", old.Id);
+                        oldExp = Convert.ToDouble(c3.ExecuteScalar() ?? 0.0);
+                    }
+
+                    double computedExpected = Math.Round(old.StartingCash + oldCash + oldDebtCash - oldExp, 2);
+                    using var closeOldCmd = new SqliteCommand(
+                        "UPDATE shifts SET status = 'Closed', endTime = @now, expectedCash = @expected WHERE id = @id",
+                        connection, transaction);
+                    closeOldCmd.Parameters.AddWithValue("@now", nowStr);
+                    closeOldCmd.Parameters.AddWithValue("@expected", computedExpected);
+                    closeOldCmd.Parameters.AddWithValue("@id", old.Id);
+                    closeOldCmd.ExecuteNonQuery();
+                }
+
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO shifts (cashierId, startTime, startingCash, status) 
+                    VALUES (@cashierId, @start, @cash, 'Open');
+                    SELECT last_insert_rowid();", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@cashierId", cashierId);
+                    cmd.Parameters.AddWithValue("@start", nowStr);
+                    cmd.Parameters.AddWithValue("@cash", Math.Round(startingCash, 2));
+                    cmd.ExecuteScalar();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void CloseShift(int shiftId, double endingCash, double expectedCash, double shortageOverage)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            if (!double.IsFinite(endingCash) || endingCash < 0)
+                throw new ArgumentException("المبلغ الختامي غير صالح.", nameof(endingCash));
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                string endTimeStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+                // Recompute expectedCash atomically at commit time (prevents TOCTOU window during cash counting!)
+                string startTime = "";
+                double startingCash = 0;
+                using (var getShift = new SqliteCommand("SELECT startTime, startingCash FROM shifts WHERE id = @id", connection, transaction))
                 {
-                    try
-                    {
-                        string endTimeStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                        using (var cmd = new SqliteCommand(@"
-                            UPDATE shifts 
-                            SET status = 'Closed', endTime = @end, endingCash = @cash, expectedCash = @expectedCash, shortageOverage = @shortageOverage 
-                            WHERE id = @id", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@end", endTimeStr);
-                            cmd.Parameters.AddWithValue("@cash", endingCash);
-                            cmd.Parameters.AddWithValue("@expectedCash", expectedCash);
-                            cmd.Parameters.AddWithValue("@shortageOverage", shortageOverage);
-                            cmd.Parameters.AddWithValue("@id", shiftId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+                    getShift.Parameters.AddWithValue("@id", shiftId);
+                    using var r = getShift.ExecuteReader();
+                    if (!r.Read())
+                        throw new InvalidOperationException("لم يتم العثور على الوردية المطلوبة.");
+                    startTime = r.GetString(0);
+                    startingCash = r.GetDouble(1);
                 }
+
+                double cashSales = 0, debtCash = 0, expenses = 0;
+                using (var c1 = new SqliteCommand(@"
+                    SELECT COALESCE(SUM(total), 0.0) FROM orders
+                    WHERE status = 'Completed' AND paymentMethod = 'Cash'
+                      AND (shiftId = @sid OR (shiftId IS NULL AND completedAt >= @start AND completedAt <= @end))", connection, transaction))
+                {
+                    c1.Parameters.AddWithValue("@sid", shiftId);
+                    c1.Parameters.AddWithValue("@start", startTime);
+                    c1.Parameters.AddWithValue("@end", endTimeStr);
+                    cashSales = Convert.ToDouble(c1.ExecuteScalar() ?? 0.0);
+                }
+                using (var c2 = new SqliteCommand("SELECT COALESCE(SUM(amountPaid), 0.0) FROM debt_payments WHERE shiftId = @sid AND paymentMethod = 'Cash'", connection, transaction))
+                {
+                    c2.Parameters.AddWithValue("@sid", shiftId);
+                    debtCash = Convert.ToDouble(c2.ExecuteScalar() ?? 0.0);
+                }
+                using (var c3 = new SqliteCommand("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE shiftId = @sid", connection, transaction))
+                {
+                    c3.Parameters.AddWithValue("@sid", shiftId);
+                    expenses = Convert.ToDouble(c3.ExecuteScalar() ?? 0.0);
+                }
+
+                double exactExpected = Math.Round(startingCash + cashSales + debtCash - expenses, 2);
+                double exactShortage = Math.Round(endingCash - exactExpected, 2);
+
+                using (var cmd = new SqliteCommand(@"
+                    UPDATE shifts 
+                    SET status = 'Closed', endTime = @end, endingCash = @cash, expectedCash = @expectedCash, shortageOverage = @shortageOverage 
+                    WHERE id = @id AND status = 'Open'", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@end", endTimeStr);
+                    cmd.Parameters.AddWithValue("@cash", Math.Round(endingCash, 2));
+                    cmd.Parameters.AddWithValue("@expectedCash", exactExpected);
+                    cmd.Parameters.AddWithValue("@shortageOverage", exactShortage);
+                    cmd.Parameters.AddWithValue("@id", shiftId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void DeleteShift(int shiftId)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-
-                // Check if shift is open
-                using (var checkCmd = new SqliteCommand("SELECT status FROM shifts WHERE id = @id", connection))
+                // Check inside transaction (fixes TOCTOU)
+                using (var checkCmd = new SqliteCommand("SELECT status FROM shifts WHERE id = @id", connection, transaction))
                 {
                     checkCmd.Parameters.AddWithValue("@id", shiftId);
                     var status = checkCmd.ExecuteScalar() as string;
@@ -2003,97 +2470,114 @@ namespace DoubleShoter.DataAccess
                     }
                 }
 
-                using (var transaction = connection.BeginTransaction())
+                // Clear foreign references cleanly
+                using (var cmd = new SqliteCommand("UPDATE debt_payments SET shiftId = NULL WHERE shiftId = @shiftId", connection, transaction))
                 {
-                    try
-                    {
-                        // 1. Delete associated expenses
-                        using (var cmd = new SqliteCommand("DELETE FROM expenses WHERE shiftId = @shiftId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        // 2. Delete the shift
-                        using (var cmd = new SqliteCommand("DELETE FROM shifts WHERE id = @shiftId", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                    cmd.ExecuteNonQuery();
                 }
+                using (var cmd = new SqliteCommand("UPDATE orders SET shiftId = NULL WHERE shiftId = @shiftId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 1. Delete associated expenses
+                using (var cmd = new SqliteCommand("DELETE FROM expenses WHERE shiftId = @shiftId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 2. Delete the shift
+                using (var cmd = new SqliteCommand("DELETE FROM shifts WHERE id = @shiftId", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void WipeTransactionalData()
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            // Always take an automatic safety backup before wiping!
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                string safeDir = AppPaths.AutoBackupsPath;
+                if (!Directory.Exists(safeDir)) Directory.CreateDirectory(safeDir);
+                string preWipePath = Path.Combine(safeDir, $"pre_wipe_backup_{DateTime.Now.ToString("yyyyMMdd_HHmmss", System.Globalization.CultureInfo.InvariantCulture)}.db");
+                BackupDatabase(preWipePath);
+            }
+            catch (Exception exBkp)
+            {
+                System.Diagnostics.Debug.WriteLine($"Pre-wipe safety backup warning: {exBkp.Message}");
+            }
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // 1. Wipe transactional tables
+                using (var cmd = new SqliteCommand("DELETE FROM debt_payment_allocations;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM debt_payments;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM debts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM debtors;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM expenses;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM orders;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM shifts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand("DELETE FROM audit_logs;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+
+                // 2. Re-seed/Reset Inventory
+                using (var cmd = new SqliteCommand("DELETE FROM inventory;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO inventory (nameAr, stockLevel, unit, minStockLevel) VALUES 
+                    ('حبوب القهوة', 5000, 'Grams', 500),
+                    ('حليب كامل الدسم', 10000, 'ml', 1000),
+                    ('معسل تفاحتين', 1000, 'Grams', 200),
+                    ('برتقال', 100, 'Pieces', 10),
+                    ('ليمون ونعنع معسل', 1000, 'Grams', 200);", connection, transaction))
                 {
-                    try
-                    {
-                        // 1. Wipe transactional tables
-                        using (var cmd = new SqliteCommand("DELETE FROM debt_payments;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM debts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM debtors;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM expenses;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM orders;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM shifts;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand("DELETE FROM audit_logs;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-
-
-                        // 2. Re-seed/Reset Inventory
-                        using (var cmd = new SqliteCommand("DELETE FROM inventory;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO inventory (nameAr, stockLevel, unit, minStockLevel) VALUES 
-                            ('حبوب القهوة', 5000, 'Grams', 500),
-                            ('حليب كامل الدسم', 10000, 'ml', 1000),
-                            ('معسل تفاحتين', 1000, 'Grams', 200),
-                            ('برتقال', 100, 'Pieces', 10),
-                            ('ليمون ونعنع معسل', 1000, 'Grams', 200);", connection, transaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        // 3. Re-seed/Reset 21 Tables
-                        using (var cmd = new SqliteCommand("DELETE FROM tables;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO tables (number, status) VALUES 
-                            (1, 'Free'), (2, 'Free'), (3, 'Free'), (4, 'Free'), 
-                            (5, 'Free'), (6, 'Free'), (7, 'Free'), (8, 'Free'), 
-                            (9, 'Free'), (10, 'Free'), (11, 'Free'), (12, 'Free'),
-                            (13, 'Free'), (14, 'Free'), (15, 'Free'), (16, 'Free'),
-                            (17, 'Free'), (18, 'Free'), (19, 'Free'), (20, 'Free'), (21, 'Free');", connection, transaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        // 4. Re-seed/Reset Users (Admin only - Waiters must be created by Admin)
-                        using (var cmd = new SqliteCommand("DELETE FROM users;", connection, transaction)) { cmd.ExecuteNonQuery(); }
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO users (username, pin, role) VALUES 
-                            ('حسين (مدير)', '1234', 'Admin');", connection, transaction))
-                        {
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        transaction.Commit();
-                    }
-                    catch (Exception)
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+                    cmd.ExecuteNonQuery();
                 }
+
+                // 3. Re-seed/Reset 31 Tables
+                using (var cmd = new SqliteCommand("DELETE FROM tables;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO tables (number, status) VALUES 
+                    (1, 'Free'), (2, 'Free'), (3, 'Free'), (4, 'Free'), 
+                    (5, 'Free'), (6, 'Free'), (7, 'Free'), (8, 'Free'), 
+                    (9, 'Free'), (10, 'Free'), (11, 'Free'), (12, 'Free'),
+                    (13, 'Free'), (14, 'Free'), (15, 'Free'), (16, 'Free'),
+                    (17, 'Free'), (18, 'Free'), (19, 'Free'), (20, 'Free'), 
+                    (21, 'Free'), (22, 'Free'), (23, 'Free'), (24, 'Free'),
+                    (25, 'Free'), (26, 'Free'), (27, 'Free'), (28, 'Free'),
+                    (29, 'Free'), (30, 'Free'), (31, 'Free');", connection, transaction))
+                {
+                    cmd.ExecuteNonQuery();
+                }
+
+                // 4. Re-seed/Reset Users (Admin only - Waiters must be created by Admin)
+                using (var cmd = new SqliteCommand("DELETE FROM users;", connection, transaction)) { cmd.ExecuteNonQuery(); }
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO users (username, pin, role) VALUES 
+                    ('حسين (مدير)', '1234', 'Admin');", connection, transaction))
+                {
+                    cmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
         #endregion
@@ -2102,36 +2586,35 @@ namespace DoubleShoter.DataAccess
         public static List<Order> GetCompletedOrders(DateTime fromDate, DateTime toDate)
         {
             var list = new List<Order>();
-            using (var connection = new SqliteConnection(ConnectionString))
-            {
-                connection.Open();
-                // We'll read completed orders in range
-                string sql = "SELECT id, tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt, discount FROM orders WHERE status = 'Completed' AND completedAt BETWEEN @from AND @to";
-                using (var cmd = new SqliteCommand(sql, connection))
-                {
-                    cmd.Parameters.AddWithValue("@from", fromDate.Date.ToString("yyyy-MM-dd 00:00:00"));
-                    cmd.Parameters.AddWithValue("@to", toDate.Date.ToString("yyyy-MM-dd 23:59:59"));
+            using var connection = OpenConnection();
+            string sql = @"
+                SELECT o.id, o.tableId, COALESCE(t.number, o.tableId) AS tableNumber, o.cashierId, o.itemsJson, o.total, o.paymentMethod, o.status, o.createdAt, o.completedAt, o.discount, o.notes, o.shiftId
+                FROM orders o
+                LEFT JOIN tables t ON o.tableId = t.id
+                WHERE o.status = 'Completed' AND o.completedAt BETWEEN @from AND @to";
+            using var cmd = new SqliteCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@from", fromDate.Date.ToString("yyyy-MM-dd 00:00:00", System.Globalization.CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("@to", toDate.Date.ToString("yyyy-MM-dd 23:59:59", System.Globalization.CultureInfo.InvariantCulture));
 
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        while (reader.Read())
-                        {
-                            list.Add(new Order
-                            {
-                                Id = (int)reader.GetInt64(0),
-                                TableId = reader.GetInt32(1),
-                                CashierId = reader.GetInt32(2),
-                                ItemsJson = reader.GetString(3),
-                                Total = reader.GetDouble(4),
-                                PaymentMethod = reader.GetString(5),
-                                Status = reader.GetString(6),
-                                CreatedAt = ParseDateTimeSafely(reader.GetString(7)),
-                                CompletedAt = reader.IsDBNull(8) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(8)),
-                                Discount = reader.IsDBNull(9) ? 0.0 : reader.GetDouble(9)
-                            });
-                        }
-                    }
-                }
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                list.Add(new Order
+                {
+                    Id = (int)reader.GetInt64(0),
+                    TableId = reader.GetInt32(1),
+                    TableNumber = reader.GetInt32(2),
+                    CashierId = reader.GetInt32(3),
+                    ItemsJson = reader.GetString(4),
+                    Total = reader.GetDouble(5),
+                    PaymentMethod = reader.GetString(6),
+                    Status = reader.GetString(7),
+                    CreatedAt = ParseDateTimeSafely(reader.GetString(8)),
+                    CompletedAt = reader.IsDBNull(9) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(9)),
+                    Discount = reader.IsDBNull(10) ? 0.0 : reader.GetDouble(10),
+                    Notes = reader.IsDBNull(11) ? string.Empty : reader.GetString(11),
+                    ShiftId = reader.IsDBNull(12) ? (int?)null : reader.GetInt32(12)
+                });
             }
             return list;
         }
@@ -2139,38 +2622,35 @@ namespace DoubleShoter.DataAccess
         public static List<Order> GetRecentCompletedOrders(int limit = 50)
         {
             var list = new List<Order>();
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            string sql = @"
+                SELECT o.id, o.tableId, COALESCE(t.number, o.tableId) AS tableNumber, o.cashierId, o.itemsJson, o.total, o.paymentMethod, o.status, o.createdAt, o.completedAt, o.discount, o.notes, o.shiftId
+                FROM orders o
+                LEFT JOIN tables t ON o.tableId = t.id
+                WHERE o.status = 'Completed' 
+                ORDER BY o.completedAt DESC 
+                LIMIT @limit";
+            using var cmd = new SqliteCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@limit", limit);
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
             {
-                connection.Open();
-                string sql = @"
-                    SELECT id, tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt, discount 
-                    FROM orders 
-                    WHERE status = 'Completed' 
-                    ORDER BY completedAt DESC 
-                    LIMIT @limit";
-                using (var cmd = new SqliteCommand(sql, connection))
+                list.Add(new Order
                 {
-                    cmd.Parameters.AddWithValue("@limit", limit);
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        while (reader.Read())
-                        {
-                            list.Add(new Order
-                            {
-                                Id = (int)reader.GetInt64(0),
-                                TableId = reader.GetInt32(1),
-                                CashierId = reader.GetInt32(2),
-                                ItemsJson = reader.GetString(3),
-                                Total = reader.GetDouble(4),
-                                PaymentMethod = reader.GetString(5),
-                                Status = reader.GetString(6),
-                                CreatedAt = ParseDateTimeSafely(reader.GetString(7)),
-                                CompletedAt = reader.IsDBNull(8) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(8)),
-                                Discount = reader.IsDBNull(9) ? 0.0 : reader.GetDouble(9)
-                            });
-                        }
-                    }
-                }
+                    Id = (int)reader.GetInt64(0),
+                    TableId = reader.GetInt32(1),
+                    TableNumber = reader.GetInt32(2),
+                    CashierId = reader.GetInt32(3),
+                    ItemsJson = reader.GetString(4),
+                    Total = reader.GetDouble(5),
+                    PaymentMethod = reader.GetString(6),
+                    Status = reader.GetString(7),
+                    CreatedAt = ParseDateTimeSafely(reader.GetString(8)),
+                    CompletedAt = reader.IsDBNull(9) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(9)),
+                    Discount = reader.IsDBNull(10) ? 0.0 : reader.GetDouble(10),
+                    Notes = reader.IsDBNull(11) ? string.Empty : reader.GetString(11),
+                    ShiftId = reader.IsDBNull(12) ? (int?)null : reader.GetInt32(12)
+                });
             }
             return list;
         }
@@ -2178,106 +2658,95 @@ namespace DoubleShoter.DataAccess
         public static List<ShiftReportRow> GetShiftReports(DateTime fromDate, DateTime toDate)
         {
             var list = new List<ShiftReportRow>();
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            string sql = @"
+                SELECT 
+                    s.id, 
+                    s.cashierId, 
+                    COALESCE(u.username, 'موظف محذوف (#' || s.cashierId || ')') AS username, 
+                    s.startTime, 
+                    s.endTime, 
+                    s.startingCash, 
+                    s.endingCash, 
+                    s.status,
+                    COALESCE(s.expectedCash, 0.0),
+                    COALESCE(s.shortageOverage, 0.0),
+                    COALESCE((
+                        SELECT SUM(o.total) 
+                        FROM orders o 
+                        WHERE o.status = 'Completed' 
+                          AND (o.shiftId = s.id OR (o.shiftId IS NULL AND o.completedAt >= s.startTime AND (s.endTime IS NULL OR o.completedAt <= s.endTime)))
+                    ), 0.0) AS shiftSales,
+                    COALESCE((
+                        SELECT SUM(o.total) 
+                        FROM orders o 
+                        WHERE o.status = 'Completed' 
+                          AND (o.shiftId = s.id OR (o.shiftId IS NULL AND o.completedAt >= s.startTime AND (s.endTime IS NULL OR o.completedAt <= s.endTime)))
+                          AND o.paymentMethod = 'Cash'
+                    ), 0.0) AS cashSales,
+                    COALESCE((
+                        SELECT SUM(o.total) 
+                        FROM orders o 
+                        WHERE o.status = 'Completed' 
+                          AND (o.shiftId = s.id OR (o.shiftId IS NULL AND o.completedAt >= s.startTime AND (s.endTime IS NULL OR o.completedAt <= s.endTime)))
+                          AND o.paymentMethod = 'Card'
+                    ), 0.0) AS cardSales,
+                    COALESCE((
+                        SELECT SUM(o.total) 
+                        FROM orders o 
+                        WHERE o.status = 'Completed' 
+                          AND (o.shiftId = s.id OR (o.shiftId IS NULL AND o.completedAt >= s.startTime AND (s.endTime IS NULL OR o.completedAt <= s.endTime)))
+                          AND o.paymentMethod = 'Debt'
+                    ), 0.0) AS debtSales,
+                    COALESCE((
+                        SELECT SUM(dp.amountPaid)
+                        FROM debt_payments dp
+                        WHERE dp.shiftId = s.id
+                          AND dp.paymentMethod = 'Cash'
+                    ), 0.0) AS debtCashPayments,
+                    COALESCE((
+                        SELECT SUM(dp.amountPaid)
+                        FROM debt_payments dp
+                        WHERE dp.shiftId = s.id
+                          AND dp.paymentMethod = 'Card'
+                    ), 0.0) AS debtCardPayments,
+                    COALESCE((
+                        SELECT SUM(e.amount)
+                        FROM expenses e
+                        WHERE e.shiftId = s.id
+                    ), 0.0) AS totalExpenses
+                FROM shifts s
+                LEFT JOIN users u ON s.cashierId = u.id
+                WHERE s.startTime BETWEEN @from AND @to
+                ORDER BY s.startTime DESC";
+
+            using var cmd = new SqliteCommand(sql, connection);
+            cmd.Parameters.AddWithValue("@from", fromDate.Date.ToString("yyyy-MM-dd 00:00:00", System.Globalization.CultureInfo.InvariantCulture));
+            cmd.Parameters.AddWithValue("@to", toDate.Date.ToString("yyyy-MM-dd 23:59:59", System.Globalization.CultureInfo.InvariantCulture));
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
             {
-                connection.Open();
-                string sql = @"
-                    SELECT 
-                        s.id, 
-                        s.cashierId, 
-                        COALESCE(u.username, 'موظف محذوف (#' || s.cashierId || ')') AS username, 
-                        s.startTime, 
-                        s.endTime, 
-                        s.startingCash, 
-                        s.endingCash, 
-                        s.status,
-                        COALESCE(s.expectedCash, 0.0),
-                        COALESCE(s.shortageOverage, 0.0),
-                        COALESCE((
-                            SELECT SUM(o.total) 
-                            FROM orders o 
-                            WHERE o.status = 'Completed' 
-                              AND o.completedAt >= s.startTime 
-                              AND (s.endTime IS NULL OR o.completedAt <= s.endTime)
-                        ), 0.0) AS shiftSales,
-                        COALESCE((
-                            SELECT SUM(o.total) 
-                            FROM orders o 
-                            WHERE o.status = 'Completed' 
-                              AND o.completedAt >= s.startTime 
-                              AND (s.endTime IS NULL OR o.completedAt <= s.endTime)
-                              AND o.paymentMethod = 'Cash'
-                        ), 0.0) AS cashSales,
-                        COALESCE((
-                            SELECT SUM(o.total) 
-                            FROM orders o 
-                            WHERE o.status = 'Completed' 
-                              AND o.completedAt >= s.startTime 
-                              AND (s.endTime IS NULL OR o.completedAt <= s.endTime)
-                              AND o.paymentMethod = 'Card'
-                        ), 0.0) AS cardSales,
-                        COALESCE((
-                            SELECT SUM(o.total) 
-                            FROM orders o 
-                            WHERE o.status = 'Completed' 
-                              AND o.completedAt >= s.startTime 
-                              AND (s.endTime IS NULL OR o.completedAt <= s.endTime)
-                              AND o.paymentMethod = 'Debt'
-                        ), 0.0) AS debtSales,
-                        COALESCE((
-                            SELECT SUM(dp.amountPaid)
-                            FROM debt_payments dp
-                            WHERE dp.shiftId = s.id
-                              AND dp.paymentMethod = 'Cash'
-                        ), 0.0) AS debtCashPayments,
-                        COALESCE((
-                            SELECT SUM(dp.amountPaid)
-                            FROM debt_payments dp
-                            WHERE dp.shiftId = s.id
-                              AND dp.paymentMethod = 'Card'
-                        ), 0.0) AS debtCardPayments,
-                        COALESCE((
-                            SELECT SUM(e.amount)
-                            FROM expenses e
-                            WHERE e.shiftId = s.id
-                        ), 0.0) AS totalExpenses
-                    FROM shifts s
-                    LEFT JOIN users u ON s.cashierId = u.id
-                    WHERE s.startTime BETWEEN @from AND @to
-                    ORDER BY s.startTime DESC";
-
-                using (var cmd = new SqliteCommand(sql, connection))
+                list.Add(new ShiftReportRow
                 {
-                    cmd.Parameters.AddWithValue("@from", fromDate.Date.ToString("yyyy-MM-dd 00:00:00"));
-                    cmd.Parameters.AddWithValue("@to", toDate.Date.ToString("yyyy-MM-dd 23:59:59"));
-
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        while (reader.Read())
-                        {
-                            list.Add(new ShiftReportRow
-                            {
-                                Id = reader.GetInt32(0),
-                                CashierId = reader.GetInt32(1),
-                                CashierName = reader.GetString(2),
-                                StartTime = ParseDateTimeSafely(reader.GetString(3)),
-                                EndTime = reader.IsDBNull(4) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(4)),
-                                StartingCash = reader.GetDouble(5),
-                                EndingCash = reader.IsDBNull(6) ? (double?)null : reader.GetDouble(6),
-                                Status = reader.GetString(7),
-                                StoredExpectedCash = reader.GetDouble(8),
-                                StoredShortageOverage = reader.GetDouble(9),
-                                ShiftSales = reader.GetDouble(10),
-                                CashSales = reader.GetDouble(11),
-                                CardSales = reader.GetDouble(12),
-                                DebtSales = reader.GetDouble(13),
-                                DebtCashPayments = reader.GetDouble(14),
-                                DebtCardPayments = reader.GetDouble(15),
-                                TotalExpenses = reader.GetDouble(16)
-                            });
-                        }
-                    }
-                }
+                    Id = reader.GetInt32(0),
+                    CashierId = reader.GetInt32(1),
+                    CashierName = reader.GetString(2),
+                    StartTime = ParseDateTimeSafely(reader.GetString(3)),
+                    EndTime = reader.IsDBNull(4) ? (DateTime?)null : ParseDateTimeSafely(reader.GetString(4)),
+                    StartingCash = reader.GetDouble(5),
+                    EndingCash = reader.IsDBNull(6) ? (double?)null : reader.GetDouble(6),
+                    Status = reader.GetString(7),
+                    StoredExpectedCash = reader.GetDouble(8),
+                    StoredShortageOverage = reader.GetDouble(9),
+                    ShiftSales = reader.GetDouble(10),
+                    CashSales = reader.GetDouble(11),
+                    CardSales = reader.GetDouble(12),
+                    DebtSales = reader.GetDouble(13),
+                    DebtCashPayments = reader.GetDouble(14),
+                    DebtCardPayments = reader.GetDouble(15),
+                    TotalExpenses = reader.GetDouble(16)
+                });
             }
             return list;
         }
@@ -2285,55 +2754,56 @@ namespace DoubleShoter.DataAccess
         #region Expenses (Petty Cash)
         public static void AddExpense(int shiftId, double amount, string description, int? inventoryItemId = null, double quantity = 0)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
-            {
-                connection.Open();
+            if (!double.IsFinite(amount) || amount <= 0)
+                throw new ArgumentException("مبلغ المصروف يجب أن يكون رقماً موجباً.", nameof(amount));
+            if (!double.IsFinite(quantity) || quantity < 0)
+                throw new ArgumentException("الكمية يجب أن تكون صفراً أو موجبة.", nameof(quantity));
 
-                // If shiftId is not valid, assign to latest shift or active shift
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
+            {
+                // If shiftId <= 0, ONLY attach to an Open shift — never corrupt a Closed shift!
                 if (shiftId <= 0)
                 {
-                    using (var findCmd = new SqliteCommand("SELECT id FROM shifts ORDER BY id DESC LIMIT 1", connection))
+                    int? openShiftId = GetActiveShiftIdInternal(connection, transaction);
+                    if (!openShiftId.HasValue)
                     {
-                        var res = findCmd.ExecuteScalar();
-                        if (res != null && res != DBNull.Value)
-                        {
-                            shiftId = Convert.ToInt32(res);
-                        }
-                        else
-                        {
-                            shiftId = 1;
-                        }
+                        throw new InvalidOperationException("لا توجد وردية مفتوحة حالياً لتسجيل المصروف. يرجى فتح وردية أولاً.");
                     }
+                    shiftId = openShiftId.Value;
                 }
 
-                using (var transaction = connection.BeginTransaction())
+                string createdAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO expenses (shiftId, amount, description, createdAt, inventoryItemId, quantity) 
+                    VALUES (@shiftId, @amount, @description, @createdAt, @inventoryItemId, @quantity);
+                    SELECT last_insert_rowid();", connection, transaction))
                 {
-                    try
-                    {
-                        long expenseId = 0;
-                        string createdAtStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO expenses (shiftId, amount, description, createdAt, inventoryItemId, quantity) 
-                            VALUES (@shiftId, @amount, @description, @createdAt, @inventoryItemId, @quantity);
-                            SELECT last_insert_rowid();", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                            cmd.Parameters.AddWithValue("@amount", amount);
-                            cmd.Parameters.AddWithValue("@description", description);
-                            cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
-                            cmd.Parameters.AddWithValue("@inventoryItemId", (object?)inventoryItemId ?? DBNull.Value);
-                            cmd.Parameters.AddWithValue("@quantity", quantity);
-                            expenseId = (long)(cmd.ExecuteScalar() ?? 0L);
-                        }
-
-                        transaction.Commit();
-                    }
-                    catch
-                    {
-                        transaction.Rollback();
-                        throw;
-                    }
+                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                    cmd.Parameters.AddWithValue("@amount", Math.Round(amount, 2));
+                    cmd.Parameters.AddWithValue("@description", description);
+                    cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
+                    cmd.Parameters.AddWithValue("@inventoryItemId", (object?)inventoryItemId ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@quantity", quantity);
+                    cmd.ExecuteScalar();
                 }
+
+                // Atomically update inventory stock inside the same transaction!
+                if (inventoryItemId.HasValue && quantity > 0)
+                {
+                    using var invCmd = new SqliteCommand("UPDATE inventory SET stockLevel = stockLevel + @qty WHERE id = @invId", connection, transaction);
+                    invCmd.Parameters.AddWithValue("@qty", quantity);
+                    invCmd.Parameters.AddWithValue("@invId", inventoryItemId.Value);
+                    invCmd.ExecuteNonQuery();
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
@@ -2573,187 +3043,184 @@ namespace DoubleShoter.DataAccess
             debtCashPayments = 0;
             debtCardPayments = 0;
 
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+
+            // 1. Get shift start/end times — if shift doesn't exist, return 0s immediately!
+            string? startTime = null;
+            string? endTime = null;
+            using (var cmd = new SqliteCommand("SELECT startTime, endTime FROM shifts WHERE id = @shiftId", connection))
             {
-                connection.Open();
-
-                // 1. Get shift start/end times
-                string startTime = "";
-                string? endTime = null;
-                using (var cmd = new SqliteCommand("SELECT startTime, endTime FROM shifts WHERE id = @shiftId", connection))
+                cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                using var reader = cmd.ExecuteReader();
+                if (!reader.Read())
                 {
-                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        if (reader.Read())
-                        {
-                            startTime = reader.GetString(0);
-                            endTime = reader.IsDBNull(1) ? null : reader.GetString(1);
-                        }
-                    }
+                    return;
                 }
+                startTime = reader.GetString(0);
+                endTime = reader.IsDBNull(1) ? null : reader.GetString(1);
+            }
 
-                // 2. Query cash/card sales in this time range
-                string salesSql = @"
-                    SELECT 
-                        COALESCE(SUM(CASE WHEN paymentMethod = 'Cash' THEN total ELSE 0 END), 0.0) AS cashSales,
-                        COALESCE(SUM(CASE WHEN paymentMethod = 'Card' THEN total ELSE 0 END), 0.0) AS cardSales
-                    FROM orders
-                    WHERE status = 'Completed'
-                      AND completedAt >= @startTime
-                      AND (@endTime IS NULL OR completedAt <= @endTime)";
-                using (var cmd = new SqliteCommand(salesSql, connection))
+            // 2. Query cash/card sales (preferring exact shiftId, with legacy time-range fallback for old rows where shiftId IS NULL)
+            string salesSql = @"
+                SELECT 
+                    COALESCE(SUM(CASE WHEN paymentMethod = 'Cash' THEN total ELSE 0 END), 0.0) AS cashSales,
+                    COALESCE(SUM(CASE WHEN paymentMethod = 'Card' THEN total ELSE 0 END), 0.0) AS cardSales
+                FROM orders
+                WHERE status = 'Completed'
+                  AND (shiftId = @shiftId OR (shiftId IS NULL AND completedAt >= @startTime AND (@endTime IS NULL OR completedAt <= @endTime)))";
+            using (var cmd = new SqliteCommand(salesSql, connection))
+            {
+                cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                cmd.Parameters.AddWithValue("@startTime", startTime);
+                cmd.Parameters.AddWithValue("@endTime", (object?)endTime ?? DBNull.Value);
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
                 {
-                    cmd.Parameters.AddWithValue("@startTime", startTime);
-                    cmd.Parameters.AddWithValue("@endTime", (object?)endTime ?? DBNull.Value);
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        if (reader.Read())
-                        {
-                            cashSales = reader.GetDouble(0);
-                            cardSales = reader.GetDouble(1);
-                        }
-                    }
+                    cashSales = Math.Round(reader.GetDouble(0), 2);
+                    cardSales = Math.Round(reader.GetDouble(1), 2);
                 }
+            }
 
-                // 3. Query total expenses for this shift
-                using (var cmd = new SqliteCommand("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE shiftId = @shiftId", connection))
-                {
-                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                    totalExpenses = Convert.ToDouble(cmd.ExecuteScalar() ?? 0.0);
-                }
+            // 3. Query total expenses for this shift
+            using (var cmd = new SqliteCommand("SELECT COALESCE(SUM(amount), 0.0) FROM expenses WHERE shiftId = @shiftId", connection))
+            {
+                cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                totalExpenses = Math.Round(Convert.ToDouble(cmd.ExecuteScalar() ?? 0.0), 2);
+            }
 
-                // 4. Query debt payments (repayments) made during this shift
-                string debtPaymentsSql = @"
-                    SELECT 
-                        COALESCE(SUM(CASE WHEN paymentMethod = 'Cash' THEN amountPaid ELSE 0 END), 0.0) AS debtCash,
-                        COALESCE(SUM(CASE WHEN paymentMethod = 'Card' THEN amountPaid ELSE 0 END), 0.0) AS debtCard
-                    FROM debt_payments
-                    WHERE shiftId = @shiftId";
-                using (var cmd = new SqliteCommand(debtPaymentsSql, connection))
+            // 4. Query debt payments (repayments) made during this shift
+            string debtPaymentsSql = @"
+                SELECT 
+                    COALESCE(SUM(CASE WHEN paymentMethod = 'Cash' THEN amountPaid ELSE 0 END), 0.0) AS debtCash,
+                    COALESCE(SUM(CASE WHEN paymentMethod = 'Card' THEN amountPaid ELSE 0 END), 0.0) AS debtCard
+                FROM debt_payments
+                WHERE shiftId = @shiftId";
+            using (var cmd = new SqliteCommand(debtPaymentsSql, connection))
+            {
+                cmd.Parameters.AddWithValue("@shiftId", shiftId);
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
                 {
-                    cmd.Parameters.AddWithValue("@shiftId", shiftId);
-                    using (var reader = cmd.ExecuteReader())
-                    {
-                        if (reader.Read())
-                        {
-                            debtCashPayments = reader.GetDouble(0);
-                            debtCardPayments = reader.GetDouble(1);
-                        }
-                    }
+                    debtCashPayments = Math.Round(reader.GetDouble(0), 2);
+                    debtCardPayments = Math.Round(reader.GetDouble(1), 2);
                 }
             }
         }
 
-        public static void ProcessPartialPayment(int tableId, int orderId, int cashierId, string paidItemsJson, double paidTotal, string paymentMethod, string remainingItemsJson, double remainingTotal, int? debtorId = null, string? debtNotes = null)
+        public static int ProcessPartialPayment(int tableId, int orderId, int cashierId, string paidItemsJson, double paidTotal, string paymentMethod, string remainingItemsJson, double remainingTotal, int? debtorId = null, string? debtNotes = null, double paidDiscount = 0, double? remainingDiscount = null)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && !debtorId.HasValue)
+                throw new ArgumentException("لا يمكن تسجيل الدفع الجزئي كدين بدون تحديد اسم المدين.", nameof(debtorId));
+            if (!double.IsFinite(paidTotal) || paidTotal < 0)
+                throw new ArgumentException("مبلغ الدفع الجزئي غير صالح.", nameof(paidTotal));
+            if (!double.IsFinite(paidDiscount) || paidDiscount < 0) paidDiscount = 0;
+
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                // Verify original order is still Active & snapshot its current real items for custom-amount inventory deduction
+                string originalItemsJson = "[]";
+                double originalDiscount = 0;
+                using (var checkOrig = new SqliteCommand("SELECT status, itemsJson, COALESCE(discount, 0) FROM orders WHERE id = @orderId", connection, transaction))
                 {
-                    try
+                    checkOrig.Parameters.AddWithValue("@orderId", orderId);
+                    using var r = checkOrig.ExecuteReader();
+                    if (!r.Read() || !string.Equals(r.GetString(0), "Active", StringComparison.OrdinalIgnoreCase))
                     {
-                        long newOrderId = 0;
-                        string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-                        string insertOrderSql = @"
-                            INSERT INTO orders (tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt)
-                            VALUES (@tableId, @cashierId, @itemsJson, @total, @payment, 'Completed', @created, @completed);
-                            SELECT last_insert_rowid();";
-                        using (var cmd = new SqliteCommand(insertOrderSql, connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@tableId", tableId);
-                            cmd.Parameters.AddWithValue("@cashierId", cashierId);
-                            cmd.Parameters.AddWithValue("@itemsJson", paidItemsJson);
-                            cmd.Parameters.AddWithValue("@total", paidTotal);
-                            cmd.Parameters.AddWithValue("@payment", paymentMethod);
-                            cmd.Parameters.AddWithValue("@created", nowStr);
-                            cmd.Parameters.AddWithValue("@completed", nowStr);
-                            newOrderId = Convert.ToInt64(cmd.ExecuteScalar() ?? 0L);
-                        }
-
-                        // If payment is Debt and debtorId is specified, insert into debts table
-                        if (paymentMethod == "Debt" && debtorId.HasValue)
-                        {
-                            using (var cmd = new SqliteCommand(@"
-                                INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
-                                VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
-                                cmd.Parameters.AddWithValue("@orderId", newOrderId);
-                                cmd.Parameters.AddWithValue("@amount", paidTotal);
-                                cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
-                                cmd.Parameters.AddWithValue("@createdAt", nowStr);
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-
-                        var paidItems = JsonSerializer.Deserialize<List<OrderItem>>(paidItemsJson) ?? new List<OrderItem>();
-                        foreach (var item in paidItems)
-                        {
-                            if (item.ProductId <= 0) continue; // Skip virtual/custom products
-
-                            string recipeJson = "";
-                            using (var cmd = new SqliteCommand("SELECT recipeJson FROM products WHERE id = @prodId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@prodId", item.ProductId);
-                                recipeJson = (cmd.ExecuteScalar() as string) ?? "{}";
-                            }
-
-                            var recipe = JsonSerializer.Deserialize<Dictionary<string, double>>(recipeJson);
-                            if (recipe != null)
-                            {
-                                foreach (var kvp in recipe)
-                                {
-                                    if (int.TryParse(kvp.Key, out int ingredientId))
-                                    {
-                                        double totalDeduction = kvp.Value * item.Quantity;
-                                        using (var cmd = new SqliteCommand("UPDATE inventory SET stockLevel = stockLevel - @deduction WHERE id = @id", connection, transaction))
-                                        {
-                                            cmd.Parameters.AddWithValue("@deduction", totalDeduction);
-                                            cmd.Parameters.AddWithValue("@id", ingredientId);
-                                            cmd.ExecuteNonQuery();
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        var remainingItems = JsonSerializer.Deserialize<List<OrderItem>>(remainingItemsJson) ?? new List<OrderItem>();
-                        if (remainingItems.Count > 0)
-                        {
-                            using (var cmd = new SqliteCommand("UPDATE orders SET itemsJson = @itemsJson, total = @total WHERE id = @orderId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@itemsJson", remainingItemsJson);
-                                cmd.Parameters.AddWithValue("@total", remainingTotal);
-                                cmd.Parameters.AddWithValue("@orderId", orderId);
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-                        else
-                        {
-                            using (var cmd = new SqliteCommand("UPDATE orders SET status = 'Completed', completedAt = @completed WHERE id = @orderId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@completed", nowStr);
-                                cmd.Parameters.AddWithValue("@orderId", orderId);
-                                cmd.ExecuteNonQuery();
-                            }
-
-                            using (var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@tableId", tableId);
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-
-                        transaction.Commit();
+                        throw new InvalidOperationException("الطلب الأصلي لم يعد نشطاً.");
                     }
-                    catch
+                    originalItemsJson = r.IsDBNull(1) ? "[]" : r.GetString(1);
+                    originalDiscount = r.IsDBNull(2) ? 0 : r.GetDouble(2);
+                }
+
+                int? activeShiftId = GetActiveShiftIdInternal(connection, transaction);
+                long newOrderId = 0;
+                string nowStr = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+                string insertOrderSql = @"
+                    INSERT INTO orders (tableId, cashierId, itemsJson, total, discount, paymentMethod, status, createdAt, completedAt, shiftId)
+                    VALUES (@tableId, @cashierId, @itemsJson, @total, @discount, @payment, 'Completed', @created, @completed, @shiftId);
+                    SELECT last_insert_rowid();";
+                using (var cmd = new SqliteCommand(insertOrderSql, connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@tableId", tableId);
+                    cmd.Parameters.AddWithValue("@cashierId", cashierId);
+                    cmd.Parameters.AddWithValue("@itemsJson", paidItemsJson);
+                    cmd.Parameters.AddWithValue("@total", Math.Round(paidTotal, 2));
+                    cmd.Parameters.AddWithValue("@discount", Math.Round(paidDiscount, 2));
+                    cmd.Parameters.AddWithValue("@payment", paymentMethod);
+                    cmd.Parameters.AddWithValue("@created", nowStr);
+                    cmd.Parameters.AddWithValue("@completed", nowStr);
+                    cmd.Parameters.AddWithValue("@shiftId", (object?)activeShiftId ?? DBNull.Value);
+                    newOrderId = Convert.ToInt64(cmd.ExecuteScalar() ?? 0L);
+                }
+
+                // If payment is Debt and debtorId is specified, insert into debts table
+                if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && debtorId.HasValue)
+                {
+                    using var cmd = new SqliteCommand(@"
+                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
+                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction);
+                    cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
+                    cmd.Parameters.AddWithValue("@orderId", newOrderId);
+                    cmd.Parameters.AddWithValue("@amount", Math.Round(paidTotal, 2));
+                    cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@createdAt", nowStr);
+                    cmd.ExecuteNonQuery();
+                }
+
+                var paidItems = JsonSerializer.Deserialize<List<OrderItem>>(paidItemsJson) ?? new List<OrderItem>();
+                bool hasRealPaidItems = paidItems.Any(i => i.ProductId > 0);
+                if (hasRealPaidItems)
+                {
+                    DeductInventoryForItems(connection, transaction, paidItems);
+                }
+
+                var remainingItems = JsonSerializer.Deserialize<List<OrderItem>>(remainingItemsJson) ?? new List<OrderItem>();
+                if (remainingItems.Count > 0 && remainingTotal > 0.01)
+                {
+                    double remDisc = remainingDiscount.HasValue ? Math.Max(0, Math.Round(remainingDiscount.Value, 2)) : Math.Max(0, Math.Round(originalDiscount - paidDiscount, 2));
+                    using var cmd = new SqliteCommand("UPDATE orders SET itemsJson = @itemsJson, total = @total, discount = @discount WHERE id = @orderId AND status = 'Active'", connection, transaction);
+                    cmd.Parameters.AddWithValue("@itemsJson", remainingItemsJson);
+                    cmd.Parameters.AddWithValue("@total", Math.Round(Math.Max(0, remainingTotal), 2));
+                    cmd.Parameters.AddWithValue("@discount", remDisc);
+                    cmd.Parameters.AddWithValue("@orderId", orderId);
+                    cmd.ExecuteNonQuery();
+                }
+                else
+                {
+                    // Final split payment finished!
+                    // If this was a custom-amount split (virtual ProductId=0), deduct real remaining items from original order once!
+                    if (!hasRealPaidItems)
                     {
-                        transaction.Rollback();
-                        throw;
+                        var origRealItems = (JsonSerializer.Deserialize<List<OrderItem>>(originalItemsJson) ?? new List<OrderItem>())
+                            .Where(i => i.ProductId > 0).ToList();
+                        DeductInventoryForItems(connection, transaction, origRealItems);
+                    }
+
+                    // Mark original order SplitClosed with total = 0 so revenue & expectedCash are NEVER double-counted!
+                    using (var cmd = new SqliteCommand("UPDATE orders SET status = 'SplitClosed', total = 0, discount = 0, itemsJson = '[]', completedAt = @completed WHERE id = @orderId AND status = 'Active'", connection, transaction))
+                    {
+                        cmd.Parameters.AddWithValue("@completed", nowStr);
+                        cmd.Parameters.AddWithValue("@orderId", orderId);
+                        cmd.ExecuteNonQuery();
+                    }
+
+                    if (tableId > 0)
+                    {
+                        using var cmd = new SqliteCommand("UPDATE tables SET status = 'Free', currentOrderId = NULL WHERE id = @tableId", connection, transaction);
+                        cmd.Parameters.AddWithValue("@tableId", tableId);
+                        cmd.ExecuteNonQuery();
                     }
                 }
+
+                transaction.Commit();
+                return (int)newOrderId;
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
         #endregion
@@ -3009,7 +3476,7 @@ namespace DoubleShoter.DataAccess
             // Clear connection pools to unlock database file
             SqliteConnection.ClearAllPools();
 
-            // 2. Restore Database
+            // 2. Restore Database (verify integrity BEFORE overwriting live DB!)
             if (!string.IsNullOrEmpty(backupData.DatabaseBase64))
             {
                 byte[] dbBytes = Convert.FromBase64String(backupData.DatabaseBase64);
@@ -3017,9 +3484,21 @@ namespace DoubleShoter.DataAccess
                 try
                 {
                     File.WriteAllBytes(tempDbFile, dbBytes);
+
+                    // Integrity verification before touching live DB
+                    using (var verifyConn = new SqliteConnection($"Data Source={tempDbFile};Mode=ReadOnly;Pooling=False"))
+                    {
+                        verifyConn.Open();
+                        using var verifyCmd = new SqliteCommand("PRAGMA integrity_check(1);", verifyConn);
+                        if (!string.Equals(verifyCmd.ExecuteScalar()?.ToString(), "ok", StringComparison.OrdinalIgnoreCase))
+                        {
+                            throw new InvalidDataException("ملف قاعدة البيانات داخل النسخة الاحتياطية تالف ولا يمكن استعادته.");
+                        }
+                    }
+
                     SqliteConnection.ClearAllPools();
-                    using (var source = new SqliteConnection($"Data Source={tempDbFile}"))
-                    using (var destination = new SqliteConnection(ConnectionString))
+                    using (var source = new SqliteConnection($"Data Source={tempDbFile};Pooling=False"))
+                    using (var destination = new SqliteConnection($"Data Source={DbPath};Pooling=False"))
                     {
                         source.Open();
                         destination.Open();
@@ -3040,9 +3519,10 @@ namespace DoubleShoter.DataAccess
             {
                 string settingsPath = DoubleShoter.Helpers.AppPaths.SettingsPath;
                 File.WriteAllText(settingsPath, backupData.SettingsJson);
+                SettingsHelper.Load();
             }
 
-            // 4. Restore Images
+            // 4. Restore Images (strict Path Traversal protection!)
             if (backupData.Images != null && backupData.Images.Count > 0)
             {
                 string imagesPath = DoubleShoter.Helpers.AppPaths.ImagesPath;
@@ -3050,17 +3530,35 @@ namespace DoubleShoter.DataAccess
                 {
                     Directory.CreateDirectory(imagesPath);
                 }
+                string fullImagesRoot = Path.GetFullPath(imagesPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
                 foreach (var pair in backupData.Images)
                 {
                     try
                     {
-                        string fileName = pair.Key;
+                        string rawKey = pair.Key;
+                        if (string.IsNullOrWhiteSpace(rawKey)) continue;
+                        // Reject any traversal segments or rooted paths immediately
+                        if (rawKey.Contains("..") || Path.IsPathRooted(rawKey) || rawKey.Contains('/') || rawKey.Contains('\\'))
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Blocked unsafe path traversal key in backup restore: {rawKey}");
+                            continue;
+                        }
+
+                        string safeName = Path.GetFileName(rawKey);
+                        if (string.IsNullOrWhiteSpace(safeName)) continue;
+
+                        string destFile = Path.GetFullPath(Path.Combine(imagesPath, safeName));
+                        if (!destFile.StartsWith(fullImagesRoot, StringComparison.OrdinalIgnoreCase))
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Blocked out-of-root restore path: {destFile}");
+                            continue;
+                        }
+
                         string base64Data = pair.Value;
                         if (!string.IsNullOrEmpty(base64Data))
                         {
                             byte[] imgBytes = Convert.FromBase64String(base64Data);
-                            string destFile = Path.Combine(imagesPath, fileName);
                             File.WriteAllBytes(destFile, imgBytes);
                         }
                     }
@@ -3249,217 +3747,248 @@ namespace DoubleShoter.DataAccess
 
         public static void RecordDebtPayment(int debtorId, int? debtId, double amount, string paymentMethod, string? notes, int? shiftId = null)
         {
-            if (amount <= 0) return;
+            if (!double.IsFinite(amount) || amount <= 0) return;
+            amount = Math.Round(amount, 2);
 
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                // Auto-resolve active open shift if shiftId not supplied so cash drawer reconciliation stays accurate
+                if (!shiftId.HasValue || shiftId.Value <= 0)
                 {
-                    try
+                    shiftId = GetActiveShiftIdInternal(connection, transaction);
+                }
+
+                // Validate against overpayment BEFORE inserting payment record
+                double outstandingBalance = 0;
+                if (debtId.HasValue)
+                {
+                    using var checkCmd = new SqliteCommand("SELECT remainingAmount FROM debts WHERE id = @debtId AND debtorId = @debtorId AND status = 'Pending'", connection, transaction);
+                    checkCmd.Parameters.AddWithValue("@debtId", debtId.Value);
+                    checkCmd.Parameters.AddWithValue("@debtorId", debtorId);
+                    var val = checkCmd.ExecuteScalar();
+                    if (val == null || val == DBNull.Value)
+                        throw new InvalidOperationException("الدين المحدد مسدد بالفعل أو غير موجود.");
+                    outstandingBalance = Convert.ToDouble(val);
+                }
+                else
+                {
+                    using var checkCmd = new SqliteCommand("SELECT COALESCE(SUM(remainingAmount), 0.0) FROM debts WHERE debtorId = @debtorId AND status = 'Pending'", connection, transaction);
+                    checkCmd.Parameters.AddWithValue("@debtorId", debtorId);
+                    outstandingBalance = Convert.ToDouble(checkCmd.ExecuteScalar() ?? 0.0);
+                }
+
+                if (outstandingBalance <= 0.001)
+                    throw new InvalidOperationException("لا يوجد رصيد دين مستحق للسداد.");
+                if (amount > outstandingBalance + 0.01)
+                    throw new InvalidOperationException($"مبلغ السداد ({amount:F2} ₪) يتجاوز الرصيد المستحق ({outstandingBalance:F2} ₪).");
+
+                long paymentId = 0;
+                string paidAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+                // 1. Insert into debt_payments
+                using (var cmd = new SqliteCommand(@"
+                    INSERT INTO debt_payments (debtorId, debtId, amountPaid, paymentMethod, notes, paidAt, shiftId)
+                    VALUES (@debtorId, @debtId, @amount, @paymentMethod, @notes, @paidAt, @shiftId);
+                    SELECT last_insert_rowid();", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@debtorId", debtorId);
+                    cmd.Parameters.AddWithValue("@debtId", (object?)debtId ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@amount", amount);
+                    cmd.Parameters.AddWithValue("@paymentMethod", paymentMethod);
+                    cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
+                    cmd.Parameters.AddWithValue("@paidAt", paidAt);
+                    cmd.Parameters.AddWithValue("@shiftId", (object?)shiftId ?? DBNull.Value);
+                    paymentId = (long)(cmd.ExecuteScalar() ?? 0L);
+                }
+
+                // 2. Update remainingAmount and status of debts + record exact allocations
+                if (debtId.HasValue)
+                {
+                    double newRem = Math.Round(Math.Max(0, outstandingBalance - amount), 2);
+                    if (newRem <= 0.01) newRem = 0.0;
+                    string newStatus = newRem <= 0.0 ? "Paid" : "Pending";
+
+                    using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status WHERE id = @debtId", connection, transaction))
                     {
-                        long paymentId = 0;
-                        string paidAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
-
-                        // 1. Insert into debt_payments
-                        using (var cmd = new SqliteCommand(@"
-                            INSERT INTO debt_payments (debtorId, debtId, amountPaid, paymentMethod, notes, paidAt, shiftId)
-                            VALUES (@debtorId, @debtId, @amount, @paymentMethod, @notes, @paidAt, @shiftId);
-                            SELECT last_insert_rowid();", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@debtorId", debtorId);
-                            cmd.Parameters.AddWithValue("@debtId", (object?)debtId ?? DBNull.Value);
-                            cmd.Parameters.AddWithValue("@amount", amount);
-                            cmd.Parameters.AddWithValue("@paymentMethod", paymentMethod);
-                            cmd.Parameters.AddWithValue("@notes", (object?)notes ?? DBNull.Value);
-                            cmd.Parameters.AddWithValue("@paidAt", paidAt);
-                            cmd.Parameters.AddWithValue("@shiftId", (object?)shiftId ?? DBNull.Value);
-                            paymentId = (long)(cmd.ExecuteScalar() ?? 0L);
-                        }
-
-                        // 2. Update remainingAmount and status of debts
-                        if (debtId.HasValue)
-                        {
-                            // Pay specific debt
-                            using (var cmd = new SqliteCommand(@"
-                                UPDATE debts 
-                                SET remainingAmount = MAX(0, remainingAmount - @amountPaid),
-                                    status = CASE WHEN remainingAmount - @amountPaid <= 0.01 THEN 'Paid' ELSE 'Pending' END
-                                WHERE id = @debtId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@amountPaid", amount);
-                                cmd.Parameters.AddWithValue("@debtId", debtId.Value);
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-                        else
-                        {
-                            // General payment: distribute to oldest unpaid debts first
-                            double remainingPayment = amount;
-
-                            var unpaidDebts = new List<Tuple<int, double>>(); // Item1 = Id, Item2 = RemainingAmount
-                            using (var cmd = new SqliteCommand("SELECT id, remainingAmount FROM debts WHERE debtorId = @debtorId AND status = 'Pending' ORDER BY createdAt ASC", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@debtorId", debtorId);
-                                using (var reader = cmd.ExecuteReader())
-                                {
-                                    while (reader.Read())
-                                    {
-                                        unpaidDebts.Add(Tuple.Create(reader.GetInt32(0), reader.GetDouble(1)));
-                                    }
-                                }
-                            }
-
-                            foreach (var debt in unpaidDebts)
-                            {
-                                if (remainingPayment <= 0.001) break;
-
-                                int dId = debt.Item1;
-                                double dRemaining = debt.Item2;
-                                double payAmount = Math.Min(remainingPayment, dRemaining);
-
-                                using (var cmd = new SqliteCommand(@"
-                                    UPDATE debts
-                                    SET remainingAmount = remainingAmount - @payAmount,
-                                        status = CASE WHEN remainingAmount - @payAmount <= 0.01 THEN 'Paid' ELSE 'Pending' END
-                                    WHERE id = @debtId", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@payAmount", payAmount);
-                                    cmd.Parameters.AddWithValue("@debtId", dId);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                remainingPayment -= payAmount;
-                            }
-                        }
-
-
-
-                        transaction.Commit();
+                        cmd.Parameters.AddWithValue("@rem", newRem);
+                        cmd.Parameters.AddWithValue("@status", newStatus);
+                        cmd.Parameters.AddWithValue("@debtId", debtId.Value);
+                        cmd.ExecuteNonQuery();
                     }
-                    catch
+
+                    using (var allocCmd = new SqliteCommand("INSERT INTO debt_payment_allocations (paymentId, debtId, allocatedAmount) VALUES (@pid, @did, @amt)", connection, transaction))
                     {
-                        transaction.Rollback();
-                        throw;
+                        allocCmd.Parameters.AddWithValue("@pid", paymentId);
+                        allocCmd.Parameters.AddWithValue("@did", debtId.Value);
+                        allocCmd.Parameters.AddWithValue("@amt", amount);
+                        allocCmd.ExecuteNonQuery();
                     }
                 }
+                else
+                {
+                    double remainingPayment = amount;
+                    var unpaidDebts = new List<(int Id, double Remaining)>();
+                    using (var cmd = new SqliteCommand("SELECT id, remainingAmount FROM debts WHERE debtorId = @debtorId AND status = 'Pending' ORDER BY createdAt ASC, id ASC", connection, transaction))
+                    {
+                        cmd.Parameters.AddWithValue("@debtorId", debtorId);
+                        using var reader = cmd.ExecuteReader();
+                        while (reader.Read())
+                            unpaidDebts.Add((reader.GetInt32(0), reader.GetDouble(1)));
+                    }
+
+                    foreach (var debt in unpaidDebts)
+                    {
+                        if (remainingPayment <= 0.001) break;
+
+                        double payAmount = Math.Round(Math.Min(remainingPayment, debt.Remaining), 2);
+                        double newRem = Math.Round(Math.Max(0, debt.Remaining - payAmount), 2);
+                        if (newRem <= 0.01) newRem = 0.0;
+                        string newStatus = newRem <= 0.0 ? "Paid" : "Pending";
+
+                        using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status WHERE id = @debtId", connection, transaction))
+                        {
+                            cmd.Parameters.AddWithValue("@rem", newRem);
+                            cmd.Parameters.AddWithValue("@status", newStatus);
+                            cmd.Parameters.AddWithValue("@debtId", debt.Id);
+                            cmd.ExecuteNonQuery();
+                        }
+
+                        using (var allocCmd = new SqliteCommand("INSERT INTO debt_payment_allocations (paymentId, debtId, allocatedAmount) VALUES (@pid, @did, @amt)", connection, transaction))
+                        {
+                            allocCmd.Parameters.AddWithValue("@pid", paymentId);
+                            allocCmd.Parameters.AddWithValue("@did", debt.Id);
+                            allocCmd.Parameters.AddWithValue("@amt", payAmount);
+                            allocCmd.ExecuteNonQuery();
+                        }
+
+                        remainingPayment = Math.Round(remainingPayment - payAmount, 2);
+                    }
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
 
         public static void DeleteDebtPayment(int paymentId)
         {
-            using (var connection = new SqliteConnection(ConnectionString))
+            using var connection = OpenConnection();
+            using var transaction = connection.BeginTransaction();
+            try
             {
-                connection.Open();
-                using (var transaction = connection.BeginTransaction())
+                int debtorId = 0;
+                int? debtId = null;
+                double amountPaid = 0;
+
+                using (var cmd = new SqliteCommand("SELECT debtorId, debtId, amountPaid FROM debt_payments WHERE id = @id", connection, transaction))
                 {
-                    try
+                    cmd.Parameters.AddWithValue("@id", paymentId);
+                    using var reader = cmd.ExecuteReader();
+                    if (reader.Read())
                     {
-                        int debtorId = 0;
-                        int? debtId = null;
-                        double amountPaid = 0;
-
-                        // 1. Get payment details
-                        using (var cmd = new SqliteCommand("SELECT debtorId, debtId, amountPaid FROM debt_payments WHERE id = @id", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@id", paymentId);
-                            using (var reader = cmd.ExecuteReader())
-                            {
-                                if (reader.Read())
-                                {
-                                    debtorId = reader.GetInt32(0);
-                                    debtId = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
-                                    amountPaid = reader.GetDouble(2);
-                                }
-                                else
-                                {
-                                    throw new InvalidOperationException("لم يتم العثور على دفعة السداد المحددة.");
-                                }
-                            }
-                        }
-
-                        // 2. Delete the payment record
-                        using (var cmd = new SqliteCommand("DELETE FROM debt_payments WHERE id = @id", connection, transaction))
-                        {
-                            cmd.Parameters.AddWithValue("@id", paymentId);
-                            cmd.ExecuteNonQuery();
-                        }
-
-                        // 3. Revert debt outstanding amounts
-                        if (debtId.HasValue)
-                        {
-                            // Revert specific debt
-                            using (var cmd = new SqliteCommand(@"
-                                UPDATE debts 
-                                SET remainingAmount = remainingAmount + @amountPaid,
-                                    status = 'Pending'
-                                WHERE id = @debtId", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@amountPaid", amountPaid);
-                                cmd.Parameters.AddWithValue("@debtId", debtId.Value);
-                                cmd.ExecuteNonQuery();
-                            }
-                        }
-                        else
-                        {
-                            // Revert general payment: add back to debts starting from the newest paid ones first
-                            double remainingRevert = amountPaid;
-
-                            // We need to fetch debts for this debtor that have been paid or partially paid (i.e. remainingAmount < amount)
-                            // Sort by createdAt DESC to revert the newest ones first
-                            var paidDebts = new List<Tuple<int, double, double>>(); // Item1 = Id, Item2 = RemainingAmount, Item3 = OriginalAmount
-                            using (var cmd = new SqliteCommand(@"
-                                SELECT id, remainingAmount, amount 
-                                FROM debts 
-                                WHERE debtorId = @debtorId AND remainingAmount < amount
-                                ORDER BY createdAt DESC", connection, transaction))
-                            {
-                                cmd.Parameters.AddWithValue("@debtorId", debtorId);
-                                using (var reader = cmd.ExecuteReader())
-                                {
-                                    while (reader.Read())
-                                    {
-                                        paidDebts.Add(Tuple.Create(reader.GetInt32(0), reader.GetDouble(1), reader.GetDouble(2)));
-                                    }
-                                }
-                            }
-
-                            foreach (var debt in paidDebts)
-                            {
-                                if (remainingRevert <= 0.001) break;
-
-                                int dId = debt.Item1;
-                                double dRemaining = debt.Item2;
-                                double dOriginal = debt.Item3;
-
-                                double revertCapacity = dOriginal - dRemaining;
-                                double revertAmount = Math.Min(remainingRevert, revertCapacity);
-
-                                using (var cmd = new SqliteCommand(@"
-                                    UPDATE debts
-                                    SET remainingAmount = remainingAmount + @revertAmount,
-                                        status = 'Pending'
-                                    WHERE id = @debtId", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@revertAmount", revertAmount);
-                                    cmd.Parameters.AddWithValue("@debtId", dId);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                remainingRevert -= revertAmount;
-                            }
-                        }
-
-
-
-                        transaction.Commit();
+                        debtorId = reader.GetInt32(0);
+                        debtId = reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1);
+                        amountPaid = reader.GetDouble(2);
                     }
-                    catch
+                    else
                     {
-                        transaction.Rollback();
-                        throw;
+                        throw new InvalidOperationException("لم يتم العثور على دفعة السداد المحددة.");
                     }
                 }
+
+                // Prefer exact tracked allocations (prevents reverting unrelated invoices!)
+                var allocations = new List<(int DebtId, double Amount)>();
+                using (var allocCmd = new SqliteCommand("SELECT debtId, allocatedAmount FROM debt_payment_allocations WHERE paymentId = @pid", connection, transaction))
+                {
+                    allocCmd.Parameters.AddWithValue("@pid", paymentId);
+                    using var reader = allocCmd.ExecuteReader();
+                    while (reader.Read())
+                        allocations.Add((reader.GetInt32(0), reader.GetDouble(1)));
+                }
+
+                using (var delAlloc = new SqliteCommand("DELETE FROM debt_payment_allocations WHERE paymentId = @pid", connection, transaction))
+                {
+                    delAlloc.Parameters.AddWithValue("@pid", paymentId);
+                    delAlloc.ExecuteNonQuery();
+                }
+
+                using (var cmd = new SqliteCommand("DELETE FROM debt_payments WHERE id = @id", connection, transaction))
+                {
+                    cmd.Parameters.AddWithValue("@id", paymentId);
+                    cmd.ExecuteNonQuery();
+                }
+
+                if (allocations.Count > 0)
+                {
+                    foreach (var alloc in allocations)
+                    {
+                        using var cmd = new SqliteCommand(@"
+                            UPDATE debts
+                            SET remainingAmount = MIN(amount, ROUND(remainingAmount + @revertAmount, 2)),
+                                status = 'Pending'
+                            WHERE id = @debtId", connection, transaction);
+                        cmd.Parameters.AddWithValue("@revertAmount", alloc.Amount);
+                        cmd.Parameters.AddWithValue("@debtId", alloc.DebtId);
+                        cmd.ExecuteNonQuery();
+                    }
+                }
+                else if (debtId.HasValue)
+                {
+                    using var cmd = new SqliteCommand(@"
+                        UPDATE debts 
+                        SET remainingAmount = MIN(amount, ROUND(remainingAmount + @amountPaid, 2)),
+                            status = 'Pending'
+                        WHERE id = @debtId", connection, transaction);
+                    cmd.Parameters.AddWithValue("@amountPaid", amountPaid);
+                    cmd.Parameters.AddWithValue("@debtId", debtId.Value);
+                    cmd.ExecuteNonQuery();
+                }
+                else
+                {
+                    // Legacy fallback for payments recorded before debt_payment_allocations existed
+                    double remainingRevert = amountPaid;
+                    var paidDebts = new List<(int Id, double Remaining, double Original)>();
+                    using (var cmd = new SqliteCommand(@"
+                        SELECT id, remainingAmount, amount 
+                        FROM debts 
+                        WHERE debtorId = @debtorId AND remainingAmount < amount
+                        ORDER BY createdAt DESC, id DESC", connection, transaction))
+                    {
+                        cmd.Parameters.AddWithValue("@debtorId", debtorId);
+                        using var reader = cmd.ExecuteReader();
+                        while (reader.Read())
+                            paidDebts.Add((reader.GetInt32(0), reader.GetDouble(1), reader.GetDouble(2)));
+                    }
+
+                    foreach (var debt in paidDebts)
+                    {
+                        if (remainingRevert <= 0.001) break;
+                        double revertCapacity = debt.Original - debt.Remaining;
+                        double revertAmount = Math.Round(Math.Min(remainingRevert, revertCapacity), 2);
+                        using var cmd = new SqliteCommand(@"
+                            UPDATE debts
+                            SET remainingAmount = MIN(amount, ROUND(remainingAmount + @revertAmount, 2)),
+                                status = 'Pending'
+                            WHERE id = @debtId", connection, transaction);
+                        cmd.Parameters.AddWithValue("@revertAmount", revertAmount);
+                        cmd.Parameters.AddWithValue("@debtId", debt.Id);
+                        cmd.ExecuteNonQuery();
+                        remainingRevert = Math.Round(remainingRevert - revertAmount, 2);
+                    }
+                }
+
+                transaction.Commit();
+            }
+            catch
+            {
+                transaction.Rollback();
+                throw;
             }
         }
         #endregion
@@ -3622,8 +4151,7 @@ namespace DoubleShoter.DataAccess
             try
             {
                 string archivePath = Path.Combine(DoubleShoter.Helpers.AppPaths.AppDataFolder, "double_shoter_archive.db");
-                
-                // Ensure app data folder exists
+
                 var dir = Path.GetDirectoryName(archivePath);
                 if (dir != null && !Directory.Exists(dir))
                 {
@@ -3632,214 +4160,223 @@ namespace DoubleShoter.DataAccess
 
                 string cutoffDate = DateTime.Now.AddMonths(-6).ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
-                using (var connection = new SqliteConnection(ConnectionString))
-                {
-                    connection.Open();
+                // Pooling=False prevents ATTACH DATABASE from leaking onto pooled connections!
+                using var connection = new SqliteConnection($"Data Source={DbPath};Pooling=False;Default Timeout=5");
+                connection.Open();
 
-                    // Attach archive database
-                    using (var attachCmd = new SqliteCommand("ATTACH DATABASE @archivePath AS archive;", connection))
+                using (var attachCmd = new SqliteCommand("ATTACH DATABASE @archivePath AS archive;", connection))
+                {
+                    attachCmd.Parameters.AddWithValue("@archivePath", archivePath);
+                    attachCmd.ExecuteNonQuery();
+                }
+
+                try
+                {
+                    string createArchiveTablesSql = @"
+                        CREATE TABLE IF NOT EXISTS archive.orders (
+                            id INTEGER PRIMARY KEY,
+                            tableId INTEGER NOT NULL,
+                            cashierId INTEGER NOT NULL,
+                            itemsJson TEXT NOT NULL DEFAULT '[]',
+                            total REAL NOT NULL,
+                            paymentMethod TEXT NOT NULL DEFAULT 'Cash',
+                            status TEXT NOT NULL DEFAULT 'Active',
+                            createdAt TEXT NOT NULL,
+                            completedAt TEXT NULL,
+                            discount REAL DEFAULT 0,
+                            notes TEXT NULL,
+                            shiftId INTEGER NULL
+                        );
+
+                        CREATE TABLE IF NOT EXISTS archive.shifts (
+                            id INTEGER PRIMARY KEY,
+                            cashierId INTEGER NOT NULL,
+                            startTime TEXT NOT NULL,
+                            endTime TEXT NULL,
+                            startingCash REAL NOT NULL,
+                            endingCash REAL NULL,
+                            status TEXT NOT NULL DEFAULT 'Open',
+                            expectedCash REAL DEFAULT 0,
+                            shortageOverage REAL DEFAULT 0
+                        );
+
+                        CREATE TABLE IF NOT EXISTS archive.expenses (
+                            id INTEGER PRIMARY KEY,
+                            shiftId INTEGER NOT NULL,
+                            amount REAL NOT NULL,
+                            description TEXT NOT NULL,
+                            createdAt TEXT NOT NULL,
+                            inventoryItemId INTEGER NULL,
+                            quantity REAL DEFAULT 0
+                        );
+
+                        CREATE TABLE IF NOT EXISTS archive.debts (
+                            id INTEGER PRIMARY KEY,
+                            debtorId INTEGER NOT NULL,
+                            orderId INTEGER NULL,
+                            amount REAL NOT NULL,
+                            remainingAmount REAL NOT NULL,
+                            notes TEXT NULL,
+                            createdAt TEXT NOT NULL,
+                            status TEXT NOT NULL DEFAULT 'Pending'
+                        );
+
+                        CREATE TABLE IF NOT EXISTS archive.debt_payments (
+                            id INTEGER PRIMARY KEY,
+                            debtorId INTEGER NOT NULL,
+                            debtId INTEGER NULL,
+                            amountPaid REAL NOT NULL,
+                            paymentMethod TEXT NOT NULL DEFAULT 'Cash',
+                            notes TEXT NULL,
+                            paidAt TEXT NOT NULL,
+                            shiftId INTEGER NULL
+                        );
+
+                        CREATE TABLE IF NOT EXISTS archive.audit_logs (
+                            id INTEGER PRIMARY KEY,
+                            userId INTEGER NOT NULL,
+                            username TEXT NOT NULL,
+                            action TEXT NOT NULL,
+                            details TEXT NOT NULL,
+                            createdAt TEXT NOT NULL
+                        );
+                    ";
+
+                    using (var createCmd = new SqliteCommand(createArchiveTablesSql, connection))
                     {
-                        attachCmd.Parameters.AddWithValue("@archivePath", archivePath);
-                        attachCmd.ExecuteNonQuery();
+                        createCmd.ExecuteNonQuery();
                     }
 
+                    // Ensure existing archive.orders tables from older builds also have notes and shiftId columns
+                    try { using var c = new SqliteCommand("ALTER TABLE archive.orders ADD COLUMN notes TEXT NULL;", connection); c.ExecuteNonQuery(); } catch { }
+                    try { using var c = new SqliteCommand("ALTER TABLE archive.orders ADD COLUMN shiftId INTEGER NULL;", connection); c.ExecuteNonQuery(); } catch { }
+
+                    using var transaction = connection.BeginTransaction();
                     try
                     {
-                        // Create tables in archive database if they don't exist
-                        string createArchiveTablesSql = @"
-                            CREATE TABLE IF NOT EXISTS archive.orders (
-                                id INTEGER PRIMARY KEY,
-                                tableId INTEGER NOT NULL,
-                                cashierId INTEGER NOT NULL,
-                                itemsJson TEXT NOT NULL DEFAULT '[]',
-                                total REAL NOT NULL,
-                                paymentMethod TEXT NOT NULL DEFAULT 'Cash',
-                                status TEXT NOT NULL DEFAULT 'Active',
-                                createdAt TEXT NOT NULL,
-                                completedAt TEXT NULL,
-                                discount REAL DEFAULT 0
-                            );
+                        // 1. Debt Payments (never archive general payments for debtors who still have active Pending debts!)
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.debt_payments (id, debtorId, debtId, amountPaid, paymentMethod, notes, paidAt, shiftId)
+                            SELECT id, debtorId, debtId, amountPaid, paymentMethod, notes, paidAt, shiftId
+                            FROM main.debt_payments dp
+                            WHERE dp.paidAt < @cutoff
+                              AND (
+                                  (dp.debtId IS NOT NULL AND dp.debtId IN (SELECT id FROM main.debts WHERE status = 'Paid' AND createdAt < @cutoff))
+                                  OR (dp.debtId IS NULL AND NOT EXISTS (SELECT 1 FROM main.debts d WHERE d.debtorId = dp.debtorId AND d.status != 'Paid'))
+                              );
 
-                            CREATE TABLE IF NOT EXISTS archive.shifts (
-                                id INTEGER PRIMARY KEY,
-                                cashierId INTEGER NOT NULL,
-                                startTime TEXT NOT NULL,
-                                endTime TEXT NULL,
-                                startingCash REAL NOT NULL,
-                                endingCash REAL NULL,
-                                status TEXT NOT NULL DEFAULT 'Open',
-                                expectedCash REAL DEFAULT 0,
-                                shortageOverage REAL DEFAULT 0
-                            );
-
-                            CREATE TABLE IF NOT EXISTS archive.expenses (
-                                id INTEGER PRIMARY KEY,
-                                shiftId INTEGER NOT NULL,
-                                amount REAL NOT NULL,
-                                description TEXT NOT NULL,
-                                createdAt TEXT NOT NULL,
-                                inventoryItemId INTEGER NULL,
-                                quantity REAL DEFAULT 0
-                            );
-
-                            CREATE TABLE IF NOT EXISTS archive.debts (
-                                id INTEGER PRIMARY KEY,
-                                debtorId INTEGER NOT NULL,
-                                orderId INTEGER NULL,
-                                amount REAL NOT NULL,
-                                remainingAmount REAL NOT NULL,
-                                notes TEXT NULL,
-                                createdAt TEXT NOT NULL,
-                                status TEXT NOT NULL DEFAULT 'Pending'
-                            );
-
-                            CREATE TABLE IF NOT EXISTS archive.debt_payments (
-                                id INTEGER PRIMARY KEY,
-                                debtorId INTEGER NOT NULL,
-                                debtId INTEGER NULL,
-                                amountPaid REAL NOT NULL,
-                                paymentMethod TEXT NOT NULL DEFAULT 'Cash',
-                                notes TEXT NULL,
-                                paidAt TEXT NOT NULL,
-                                shiftId INTEGER NULL
-                            );
-
-                            CREATE TABLE IF NOT EXISTS archive.audit_logs (
-                                id INTEGER PRIMARY KEY,
-                                userId INTEGER NOT NULL,
-                                username TEXT NOT NULL,
-                                action TEXT NOT NULL,
-                                details TEXT NOT NULL,
-                                createdAt TEXT NOT NULL
-                            );
-                        ";
-
-                        using (var createCmd = new SqliteCommand(createArchiveTablesSql, connection))
+                            DELETE FROM main.debt_payments
+                            WHERE id IN (SELECT id FROM archive.debt_payments) AND paidAt < @cutoff;
+                        ", connection, transaction))
                         {
-                            createCmd.ExecuteNonQuery();
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
                         }
 
-                        // Run the transfer inside a transaction
-                        using (var transaction = connection.BeginTransaction())
+                        // 2. Debts
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.debts (id, debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
+                            SELECT id, debtorId, orderId, amount, remainingAmount, notes, createdAt, status
+                            FROM main.debts
+                            WHERE status = 'Paid' AND createdAt < @cutoff;
+
+                            DELETE FROM main.debts
+                            WHERE status = 'Paid' AND createdAt < @cutoff;
+                        ", connection, transaction))
                         {
-                            try
-                            {
-                                // 1. Debt Payments
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.debt_payments 
-                                    SELECT * FROM main.debt_payments 
-                                    WHERE paidAt < @cutoff 
-                                      AND (debtId IS NULL OR debtId IN (SELECT id FROM main.debts WHERE status = 'Paid' AND createdAt < @cutoff));
-                                    
-                                    DELETE FROM main.debt_payments 
-                                    WHERE paidAt < @cutoff 
-                                      AND (debtId IS NULL OR debtId IN (SELECT id FROM main.debts WHERE status = 'Paid' AND createdAt < @cutoff));
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                // 2. Debts
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.debts 
-                                    SELECT * FROM main.debts 
-                                    WHERE status = 'Paid' AND createdAt < @cutoff;
-                                    
-                                    DELETE FROM main.debts 
-                                    WHERE status = 'Paid' AND createdAt < @cutoff;
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                // 3. Expenses
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.expenses 
-                                    SELECT * FROM main.expenses 
-                                    WHERE createdAt < @cutoff;
-                                    
-                                    DELETE FROM main.expenses 
-                                    WHERE createdAt < @cutoff;
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                // 4. Orders
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.orders 
-                                    SELECT * FROM main.orders 
-                                    WHERE status IN ('Completed', 'Cancelled') 
-                                      AND completedAt < @cutoff
-                                      AND NOT EXISTS (
-                                          SELECT 1 FROM main.debts 
-                                          WHERE debts.orderId = orders.id 
-                                            AND debts.status != 'Paid'
-                                      );
-                                    
-                                    DELETE FROM main.orders 
-                                    WHERE status IN ('Completed', 'Cancelled') 
-                                      AND completedAt < @cutoff
-                                      AND NOT EXISTS (
-                                          SELECT 1 FROM main.debts 
-                                          WHERE debts.orderId = orders.id 
-                                            AND debts.status != 'Paid'
-                                      );
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                // 5. Shifts
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.shifts 
-                                    SELECT * FROM main.shifts 
-                                    WHERE status = 'Closed' AND endTime < @cutoff;
-                                    
-                                    DELETE FROM main.shifts 
-                                    WHERE status = 'Closed' AND endTime < @cutoff;
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                // 6. Audit Logs
-                                using (var cmd = new SqliteCommand(@"
-                                    INSERT OR IGNORE INTO archive.audit_logs 
-                                    SELECT * FROM main.audit_logs 
-                                    WHERE createdAt < @cutoff;
-                                    
-                                    DELETE FROM main.audit_logs 
-                                    WHERE createdAt < @cutoff;
-                                ", connection, transaction))
-                                {
-                                    cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
-                                    cmd.ExecuteNonQuery();
-                                }
-
-                                transaction.Commit();
-                            }
-                            catch (Exception ex)
-                            {
-                                transaction.Rollback();
-                                System.Diagnostics.Debug.WriteLine($"Transaction failed in ArchiveOldData: {ex.Message}");
-                                throw;
-                            }
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
                         }
+
+                        // 3. Expenses
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.expenses (id, shiftId, amount, description, createdAt, inventoryItemId, quantity)
+                            SELECT id, shiftId, amount, description, createdAt, inventoryItemId, quantity
+                            FROM main.expenses
+                            WHERE createdAt < @cutoff;
+
+                            DELETE FROM main.expenses
+                            WHERE createdAt < @cutoff;
+                        ", connection, transaction))
+                        {
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
+                        }
+
+                        // 4. Orders (explicit column list including notes & shiftId, and includes Merged/SplitClosed)
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.orders (id, tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt, discount, notes, shiftId)
+                            SELECT id, tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt, discount, notes, shiftId
+                            FROM main.orders
+                            WHERE status IN ('Completed', 'Cancelled', 'Merged', 'SplitClosed')
+                              AND completedAt < @cutoff
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM main.debts
+                                  WHERE debts.orderId = orders.id
+                                    AND debts.status != 'Paid'
+                              );
+
+                            DELETE FROM main.orders
+                            WHERE status IN ('Completed', 'Cancelled', 'Merged', 'SplitClosed')
+                              AND completedAt < @cutoff
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM main.debts
+                                  WHERE debts.orderId = orders.id
+                                    AND debts.status != 'Paid'
+                              );
+                        ", connection, transaction))
+                        {
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
+                        }
+
+                        // 5. Shifts
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.shifts (id, cashierId, startTime, endTime, startingCash, endingCash, status, expectedCash, shortageOverage)
+                            SELECT id, cashierId, startTime, endTime, startingCash, endingCash, status, expectedCash, shortageOverage
+                            FROM main.shifts
+                            WHERE status = 'Closed' AND endTime < @cutoff;
+
+                            DELETE FROM main.shifts
+                            WHERE status = 'Closed' AND endTime < @cutoff;
+                        ", connection, transaction))
+                        {
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
+                        }
+
+                        // 6. Audit Logs
+                        using (var cmd = new SqliteCommand(@"
+                            INSERT OR IGNORE INTO archive.audit_logs (id, userId, username, action, details, createdAt)
+                            SELECT id, userId, username, action, details, createdAt
+                            FROM main.audit_logs
+                            WHERE createdAt < @cutoff;
+
+                            DELETE FROM main.audit_logs
+                            WHERE createdAt < @cutoff;
+                        ", connection, transaction))
+                        {
+                            cmd.Parameters.AddWithValue("@cutoff", cutoffDate);
+                            cmd.ExecuteNonQuery();
+                        }
+
+                        transaction.Commit();
                     }
-                    finally
+                    catch (Exception ex)
                     {
-                        // Detach archive database
-                        using (var detachCmd = new SqliteCommand("DETACH DATABASE archive;", connection))
-                        {
-                            detachCmd.ExecuteNonQuery();
-                        }
+                        transaction.Rollback();
+                        try { File.AppendAllText(AppPaths.LogPath, $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] ArchiveOldData failed: {ex.Message}\n"); } catch { }
+                        throw;
                     }
+                }
+                finally
+                {
+                    try
+                    {
+                        using var detachCmd = new SqliteCommand("DETACH DATABASE archive;", connection);
+                        detachCmd.ExecuteNonQuery();
+                    }
+                    catch { }
                 }
             }
             catch (Exception ex)

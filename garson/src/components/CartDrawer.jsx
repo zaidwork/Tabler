@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { ShoppingBag, Trash2, Plus, Minus, Send, Printer, FileText, Sparkles, X, MessageSquare } from 'lucide-react';
+import { ShoppingBag, Trash2, Plus, Minus, Send, Printer, MessageSquare } from 'lucide-react';
 import { sounds } from '../lib/audio';
+import { calculateCartTotals, getUnitPrice } from '../lib/orderHelpers';
 
 export default function CartDrawer({
   table,
   items = [],
+  discount = 0,
   generalNote = '',
   onUpdateGeneralNote,
   onUpdateQuantity,
@@ -16,12 +18,7 @@ export default function CartDrawer({
 }) {
   const [showCancelConfirm, setShowCancelConfirm] = useState(false);
 
-  const total = items.reduce(
-    (sum, item) => sum + Number((item.unitPrice || item.price || 0) * item.quantity),
-    0
-  );
-
-  const totalItemsCount = items.reduce((sum, item) => sum + item.quantity, 0);
+  const { discount: appliedDiscount, total, itemCount: totalItemsCount } = calculateCartTotals(items, discount);
 
   const handleConfirmCancel = () => {
     sounds.playDelete();
@@ -31,16 +28,15 @@ export default function CartDrawer({
 
   return (
     <>
-      <div 
-        className="fixed bottom-0 left-0 right-0 z-40 bg-[#1B0F06]/98 backdrop-blur-xl border-t border-[#361E0D] shadow-2xl transition-all"
+      <div
+        className="fixed bottom-0 left-0 right-0 z-40 bg-[#1B0F06]/95 backdrop-blur-xl border-t border-[#361E0D] shadow-2xl transition-all"
         style={{
           paddingBottom: 'max(8px, env(safe-area-inset-bottom, 8px))',
           paddingLeft: 'max(12px, env(safe-area-inset-left, 12px))',
-          paddingRight: 'max(12px, env(safe-area-inset-right, 12px))',
+          paddingRight: 'max(12px, env(safe-area-inset-right, 12px))'
         }}
       >
-        
-        {/* 1. Header Bar: Table Number, Total Count, and Total Amount */}
+        {/* 1. Header Bar */}
         <div className="max-w-4xl mx-auto px-4 py-2.5 flex items-center justify-between border-b border-[#361E0D]/60">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-[#D4A373] text-[#120A04] flex items-center justify-center font-black text-sm shadow-md">
@@ -57,6 +53,11 @@ export default function CartDrawer({
           </div>
 
           <div className="flex items-center gap-2">
+            {appliedDiscount > 0.01 && (
+              <span className="text-[10px] font-bold text-emerald-400 bg-emerald-950/60 border border-emerald-800/50 px-2 py-0.5 rounded-lg">
+                خصم -{appliedDiscount.toFixed(2)} ₪
+              </span>
+            )}
             <span className="text-xs text-[#DDB892] font-semibold">المجموع:</span>
             <span className="text-lg font-black text-[#D4A373] bg-[#251408] px-2.5 py-0.5 rounded-xl border border-[#42250F]">
               {total.toFixed(2)} ₪
@@ -64,91 +65,102 @@ export default function CartDrawer({
           </div>
         </div>
 
-        {/* 2. Order Items List (Scrollable if multiple items) */}
+        {/* 2. Order Items List */}
         {items.length > 0 && (
           <div className="max-w-4xl mx-auto px-4 py-2 max-h-48 overflow-y-auto space-y-2 divide-y divide-[#361E0D]/40">
-            {items.map((item, idx) => (
-              <div key={idx} className="pt-2 first:pt-0 flex items-center justify-between gap-3 text-right">
-                
-                {/* Item Details */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-xs text-[#F5EBE0] truncate">
-                      {item.nameAr}
-                    </span>
-                    {item.sizeName && (
-                      <span className="text-[10px] bg-[#D4A373]/20 text-[#D4A373] px-1.5 py-0.2 rounded font-bold">
-                        {item.sizeName}
+            {items.map((item, idx) => {
+              const isEditable = Number(item.productId ?? 1) > 0;
+              const unit = getUnitPrice(item);
+              const lineTotal = unit * Number(item.quantity ?? 1);
+              const showSizeBadge =
+                Boolean(item.sizeName) &&
+                !String(item.nameAr || '').includes(`(${item.sizeName})`);
+
+              return (
+                <div key={idx} className="pt-2 first:pt-0 flex items-center justify-between gap-3 text-right">
+                  {/* Item Details */}
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-bold text-xs text-[#F5EBE0] truncate">
+                        {item.nameAr}
                       </span>
+                      {showSizeBadge && (
+                        <span className="text-[10px] bg-[#D4A373]/20 text-[#D4A373] px-1.5 py-0.5 rounded font-bold shrink-0">
+                          {item.sizeName}
+                        </span>
+                      )}
+                      <span className="text-[11px] font-black text-[#D4A373] mr-auto shrink-0">
+                        {lineTotal.toFixed(2)} ₪
+                      </span>
+                    </div>
+
+                    {Array.isArray(item.modifiers) && item.modifiers.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-0.5">
+                        {item.modifiers.map((m, mIdx) => (
+                          <span
+                            key={mIdx}
+                            className="text-[9px] bg-[#1B0F06] text-[#DDB892] px-1.5 py-0.5 rounded border border-[#361E0D]"
+                          >
+                            {m}
+                          </span>
+                        ))}
+                      </div>
                     )}
-                    <span className="text-[11px] font-black text-[#D4A373] mr-auto">
-                      {Number((item.unitPrice || item.price) * item.quantity).toFixed(2)} ₪
-                    </span>
+
+                    {item.note && (
+                      <p className="text-[10px] text-[#E9C46A] mt-0.5 font-medium italic truncate">
+                        📝 {item.note}
+                      </p>
+                    )}
                   </div>
 
-                  {/* Modifiers */}
-                  {item.modifiers && item.modifiers.length > 0 && (
-                    <div className="flex flex-wrap gap-1 mt-0.5">
-                      {item.modifiers.map((m, mIdx) => (
-                        <span key={mIdx} className="text-[9px] bg-[#1B0F06] text-[#DDB892] px-1.5 py-0.2 rounded border border-[#361E0D]">
-                          {m}
-                        </span>
-                      ))}
+                  {/* Quantity Controls & Delete (hidden for partial-payment credit rows) */}
+                  {isEditable && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <div className="flex items-center gap-1 bg-[#120A04] border border-[#361E0D] rounded-xl p-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sounds.playTap();
+                            onUpdateQuantity(idx, item.quantity - 1);
+                          }}
+                          className="w-6 h-6 rounded-lg bg-[#251408] text-[#DDB892] flex items-center justify-center touch-active active:scale-95"
+                        >
+                          <Minus className="w-3 h-3" />
+                        </button>
+                        <span className="w-5 text-center text-xs font-black text-[#F5EBE0]">{item.quantity}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            sounds.playTap();
+                            onUpdateQuantity(idx, item.quantity + 1);
+                          }}
+                          className="w-6 h-6 rounded-lg bg-[#251408] text-[#DDB892] flex items-center justify-center touch-active active:scale-95"
+                        >
+                          <Plus className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sounds.playDelete();
+                          onRemoveItem(idx);
+                        }}
+                        className="w-7 h-7 rounded-xl bg-red-950/40 text-[#E07A5F] border border-red-900/40 flex items-center justify-center touch-active hover:bg-red-900/60 active:scale-95"
+                        title="حذف الصنف"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
                     </div>
                   )}
-
-                  {/* Item Specific Note */}
-                  {item.note && (
-                    <p className="text-[10px] text-[#E9C46A] mt-0.5 font-medium italic truncate">
-                      📝 {item.note}
-                    </p>
-                  )}
                 </div>
-
-                {/* Quantity Controls & Delete */}
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <div className="flex items-center gap-1 bg-[#120A04] border border-[#361E0D] rounded-xl p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playTap();
-                        onUpdateQuantity(idx, item.quantity - 1);
-                      }}
-                      className="w-6 h-6 rounded-lg bg-[#251408] text-[#DDB892] flex items-center justify-center touch-active active:scale-95"
-                    >
-                      <Minus className="w-3 h-3" />
-                    </button>
-                    <span className="w-5 text-center text-xs font-black text-[#F5EBE0]">{item.quantity}</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        sounds.playTap();
-                        onUpdateQuantity(idx, item.quantity + 1);
-                      }}
-                      className="w-6 h-6 rounded-lg bg-[#251408] text-[#DDB892] flex items-center justify-center touch-active active:scale-95"
-                    >
-                      <Plus className="w-3 h-3" />
-                    </button>
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      sounds.playDelete();
-                      onRemoveItem(idx);
-                    }}
-                    className="w-7 h-7 rounded-xl bg-red-950/40 text-[#E07A5F] border border-red-900/40 flex items-center justify-center touch-active hover:bg-red-900/60 active:scale-95"
-                    title="حذف الصنف"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
 
-        {/* 3. General Order Note Input (الملاحظة العامة على الطلب / الفاتورة) */}
+        {/* 3. General Order Note Input */}
         <div className="max-w-4xl mx-auto px-4 py-1.5 border-t border-[#361E0D]/50 bg-[#140B04]">
           <div className="relative flex items-center">
             <MessageSquare className="w-3.5 h-3.5 text-[#D4A373] absolute right-3 pointer-events-none" />
@@ -164,8 +176,6 @@ export default function CartDrawer({
 
         {/* 4. Action Buttons Footer */}
         <div className="max-w-4xl mx-auto p-3 flex items-center gap-2">
-          
-          {/* Cancel Order / Free Table Button */}
           {onCancelOrder && (
             <button
               type="button"
@@ -182,7 +192,6 @@ export default function CartDrawer({
             </button>
           )}
 
-          {/* Kitchen / Bar Print Modal Button */}
           {onOpenPrintModal && (
             <button
               type="button"
@@ -199,15 +208,11 @@ export default function CartDrawer({
             </button>
           )}
 
-          {/* Send to Cashier Main Button */}
           <button
             type="button"
             disabled={items.length === 0 || isSubmitting}
-            onClick={() => {
-              sounds.playSuccess();
-              onSendToCashier();
-            }}
-            className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#D4A373] via-[#C28C58] to-[#8C6239] text-[#120A04] font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#D4A373]/20 touch-active hover:brightness-110 active:scale-98 transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+            onClick={() => onSendToCashier()}
+            className="flex-1 py-3 px-4 rounded-2xl bg-gradient-to-r from-[#D4A373] via-[#C28C58] to-[#8C6239] text-[#120A04] font-black text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#D4A373]/20 touch-active hover:brightness-110 active:scale-[0.98] transition-all disabled:opacity-40 disabled:cursor-not-allowed"
           >
             {isSubmitting ? (
               <div className="w-5 h-5 border-2 border-[#120A04] border-t-transparent rounded-full animate-spin" />
@@ -218,16 +223,13 @@ export default function CartDrawer({
               </>
             )}
           </button>
-
         </div>
-
       </div>
 
       {/* Cancel Order Confirmation Modal */}
       {showCancelConfirm && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-[#1B0F06] border border-[#361E0D] rounded-3xl p-6 max-w-xs w-full shadow-2xl text-center">
-            
             <div className="w-12 h-12 rounded-2xl bg-red-950/60 border border-red-900/60 text-[#E07A5F] flex items-center justify-center mx-auto mb-3">
               <Trash2 className="w-6 h-6" />
             </div>
@@ -245,7 +247,7 @@ export default function CartDrawer({
               >
                 نعم، إلغاء الطلب
               </button>
-              
+
               <button
                 type="button"
                 onClick={() => setShowCancelConfirm(false)}
@@ -254,7 +256,6 @@ export default function CartDrawer({
                 تراجع
               </button>
             </div>
-
           </div>
         </div>
       )}

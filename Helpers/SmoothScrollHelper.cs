@@ -13,7 +13,7 @@ namespace DoubleShoter.Helpers
                 "SmoothScroll",
                 typeof(bool),
                 typeof(SmoothScrollHelper),
-                new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.Inherits, OnSmoothScrollChanged));
+                new FrameworkPropertyMetadata(false, OnSmoothScrollChanged));
 
         public static bool GetSmoothScroll(DependencyObject obj) => (bool)obj.GetValue(SmoothScrollProperty);
         public static void SetSmoothScroll(DependencyObject obj, bool value) => obj.SetValue(SmoothScrollProperty, value);

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { X, Printer, Utensils, Coffee, Receipt, CheckCircle2 } from 'lucide-react';
+import { X, Printer, Utensils, Coffee, Receipt } from 'lucide-react';
 import { sounds } from '../lib/audio';
+import { formatItemDisplayName } from '../lib/orderHelpers';
 
 const PRINTERS = [
   { id: 'kitchen', name: 'طابعة المطبخ / المعسل', icon: Utensils, desc: 'لإعداد الوجبات والساندويشات والأراجيل' },
@@ -26,12 +27,13 @@ export default function PrintRoutingModal({ table, items = [], onClose, onDispat
   };
 
   const handlePrint = async () => {
-    sounds.playSuccess();
     setIsSending(true);
     const selectedItems = items.filter((_, i) => selectedItemIndices.includes(i));
-    await onDispatchPrint(targetPrinter, selectedItems);
+    const ok = await onDispatchPrint(targetPrinter, selectedItems);
     setIsSending(false);
-    onClose();
+    if (ok) {
+      onClose();
+    }
   };
 
   return (
@@ -134,7 +136,7 @@ export default function PrintRoutingModal({ table, items = [], onClose, onDispat
                     </div>
                     <div className="text-right">
                       <span className="text-xs font-bold block">
-                        {item.nameAr} {item.sizeName ? `(${item.sizeName})` : ''}
+                        {formatItemDisplayName(item)}
                       </span>
                       {modifiersStr && (
                         <span className="text-[10px] text-[#D4A373] block mt-0.5 font-semibold">

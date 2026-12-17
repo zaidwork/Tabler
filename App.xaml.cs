@@ -13,8 +13,33 @@ namespace DoubleShoter;
 /// </summary>
 public partial class App : Application
 {
+    private System.Threading.Mutex? _singleInstanceMutex;
+    private bool _ownsMutex = false;
+
     protected override void OnStartup(StartupEventArgs e)
     {
+        try
+        {
+            _singleInstanceMutex = new System.Threading.Mutex(true, @"Global\RomaCafeMutex", out bool createdNew);
+            _ownsMutex = createdNew;
+            if (!createdNew)
+            {
+                MessageBox.Show(
+                    "برنامج ROMA Cafe يعمل بالفعل حالياً.\nيرجى التحقق من شريط المهام أو إغلاق النسخة المفتوحة أولاً.",
+                    "البرنامج يعمل بالفعل",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information,
+                    MessageBoxResult.OK,
+                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+                Shutdown();
+                return;
+            }
+        }
+        catch (Exception exMutex)
+        {
+            LogException(exMutex, "SingleInstanceMutex");
+        }
+
         try
         {
             // 1. Ensure directories exist and migrate bundled files from setup/installer immediately
@@ -80,6 +105,21 @@ public partial class App : Application
         base.OnStartup(e);
     }
 
+    public void ReleaseSingleInstanceMutexForUpdate()
+    {
+        try
+        {
+            if (_ownsMutex)
+            {
+                _singleInstanceMutex?.ReleaseMutex();
+                _ownsMutex = false;
+            }
+            _singleInstanceMutex?.Dispose();
+            _singleInstanceMutex = null;
+        }
+        catch { }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         try
@@ -87,6 +127,8 @@ public partial class App : Application
             DoubleShoter.Services.SupabaseSyncService.Instance.Stop();
         }
         catch { }
+
+        ReleaseSingleInstanceMutexForUpdate();
 
         base.OnExit(e);
     }

@@ -8,6 +8,6 @@ namespace DoubleShoter.Models
         public string Unit { get; set; } = "Grams"; // "Grams", "ml", "Pieces"
         public double MinStockLevel { get; set; }
 
-        public bool IsLowStock => StockLevel < MinStockLevel;
+        public bool IsLowStock => StockLevel <= MinStockLevel;
     }
 }

@@ -51,7 +51,7 @@ namespace DoubleShoter.Helpers
             ("مأدبا", 31.72, 35.79)
         };
 
-        public static async Task<WeatherInfo> GetCurrentWeatherAsync(string apiKey, string selectedCity = "تحديد تلقائي")
+        public static async Task<WeatherInfo?> GetCurrentWeatherAsync(string apiKey, string selectedCity = "تحديد تلقائي")
         {
             double lat = 31.95;
             double lon = 35.91;
@@ -106,13 +106,14 @@ namespace DoubleShoter.Helpers
             {
                 try
                 {
-                    string geoJson = await HttpClientInstance.GetStringAsync("http://ip-api.com/json/?lang=ar");
+                    // Secure HTTPS IP geolocation (no plaintext HTTP)
+                    string geoJson = await HttpClientInstance.GetStringAsync("https://ipwho.is/?lang=ar");
                     using (var doc = JsonDocument.Parse(geoJson))
                     {
                         var root = doc.RootElement;
-                        if (root.TryGetProperty("status", out var status) && status.GetString() == "success")
+                        if (root.TryGetProperty("success", out var status) && status.ValueKind == JsonValueKind.True)
                         {
-                            if (root.TryGetProperty("lat", out var latProp) && root.TryGetProperty("lon", out var lonProp))
+                            if (root.TryGetProperty("latitude", out var latProp) && root.TryGetProperty("longitude", out var lonProp))
                             {
                                 lat = latProp.GetDouble();
                                 lon = lonProp.GetDouble();
@@ -147,108 +148,63 @@ namespace DoubleShoter.Helpers
                 }
             }
 
-            // 4. Try OpenWeatherMap (using the user key)
-            try
+            string latStr = lat.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string lonStr = lon.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+            // 4. Try OpenWeatherMap (using configured API key if present)
+            if (!string.IsNullOrWhiteSpace(apiKey))
             {
-                string owmUrl = $"https://api.openweathermap.org/data/2.5/weather?lat={lat}&lon={lon}&appid={apiKey}&units=metric&lang=ar";
-                var response = await HttpClientInstance.GetAsync(owmUrl);
-                if (response.IsSuccessStatusCode)
+                try
                 {
-                    string json = await response.Content.ReadAsStringAsync();
-                    using (var doc = JsonDocument.Parse(json))
+                    string owmUrl = $"https://api.openweathermap.org/data/2.5/weather?lat={latStr}&lon={lonStr}&appid={Uri.EscapeDataString(apiKey)}&units=metric&lang=ar";
+                    using var response = await HttpClientInstance.GetAsync(owmUrl);
+                    if (response.IsSuccessStatusCode)
                     {
-                        var root = doc.RootElement;
-                        double temp = 0;
-                        if (root.TryGetProperty("main", out var main))
+                        string json = await response.Content.ReadAsStringAsync();
+                        using (var doc = JsonDocument.Parse(json))
                         {
-                            if (main.TryGetProperty("temp", out var tempProp))
-                            {
+                            var root = doc.RootElement;
+                            double temp = 0;
+                            if (root.TryGetProperty("main", out var main) && main.TryGetProperty("temp", out var tempProp))
                                 temp = tempProp.GetDouble();
-                            }
-                        }
 
-                        string desc = "صافي";
-                        string emoji = "☀️";
-                        if (root.TryGetProperty("weather", out var weather) && weather.GetArrayLength() > 0)
-                        {
-                            var wObj = weather[0];
-                            if (wObj.TryGetProperty("description", out var descProp))
+                            string desc = "صافي";
+                            string emoji = "☀️";
+                            if (root.TryGetProperty("weather", out var weather) && weather.GetArrayLength() > 0)
                             {
-                                desc = descProp.GetString() ?? desc;
+                                var wObj = weather[0];
+                                if (wObj.TryGetProperty("description", out var descProp)) desc = descProp.GetString() ?? desc;
+                                if (wObj.TryGetProperty("id", out var idProp)) emoji = MapOpenWeatherMapIcon(idProp.GetInt32());
                             }
-                            if (wObj.TryGetProperty("id", out var idProp))
-                            {
-                                emoji = MapOpenWeatherMapIcon(idProp.GetInt32());
-                            }
-                        }
 
-                        return new WeatherInfo
-                        {
-                            Temperature = temp,
-                            Description = desc,
-                            Emoji = emoji,
-                            City = city
-                        };
+                            return new WeatherInfo { Temperature = temp, Description = desc, Emoji = emoji, City = city };
+                        }
                     }
                 }
-            }
-            catch
-            {
-                // Fallback will handle it
+                catch { }
             }
 
-            // 5. Fallback to Open-Meteo (keyless, completely free)
+            // 5. Fallback to Open-Meteo (keyless, completely free, HTTPS, InvariantCulture coordinates)
             try
             {
-                string openMeteoUrl = $"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}&current_weather=true";
+                string openMeteoUrl = $"https://api.open-meteo.com/v1/forecast?latitude={latStr}&longitude={lonStr}&current_weather=true";
                 string json = await HttpClientInstance.GetStringAsync(openMeteoUrl);
                 using (var doc = JsonDocument.Parse(json))
                 {
                     var root = doc.RootElement;
                     if (root.TryGetProperty("current_weather", out var current))
                     {
-                        double temp = 0;
-                        if (current.TryGetProperty("temperature", out var tempProp))
-                        {
-                            temp = tempProp.GetDouble();
-                        }
-
-                        int weatherCode = 0;
-                        if (current.TryGetProperty("weathercode", out var codeProp))
-                        {
-                            weatherCode = codeProp.GetInt32();
-                        }
-
+                        double temp = current.TryGetProperty("temperature", out var tempProp) ? tempProp.GetDouble() : 0;
+                        int weatherCode = current.TryGetProperty("weathercode", out var codeProp) ? codeProp.GetInt32() : 0;
                         var (desc, emoji) = MapWmoCode(weatherCode);
 
-                        return new WeatherInfo
-                        {
-                            Temperature = temp,
-                            Description = desc,
-                            Emoji = emoji,
-                            City = city
-                        };
+                        return new WeatherInfo { Temperature = temp, Description = desc, Emoji = emoji, City = city };
                     }
                 }
             }
-            catch
-            {
-                return new WeatherInfo
-                {
-                    Temperature = 25.0,
-                    Description = "صافي",
-                    Emoji = "☀️",
-                    City = city
-                };
-            }
+            catch { }
 
-            return new WeatherInfo
-            {
-                Temperature = 25.0,
-                Description = "صافي",
-                Emoji = "☀️",
-                City = city
-            };
+            return null;
         }
 
         private static string MapOpenWeatherMapIcon(int conditionId)

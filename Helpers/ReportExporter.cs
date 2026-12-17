@@ -21,27 +21,33 @@ namespace DoubleShoter.Helpers
             }
             catch { }
         }
+        private static BaseFont? _cachedArabicBaseFont;
+
+        private static string InvNum(double v) => v.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
         // ----------------------------------------------------
         // PDF Font Loading (Arial / Tahoma supporting Arabic)
         // ----------------------------------------------------
         private static Font GetArabicFont(float size, int style = Font.NORMAL, BaseColor? color = null)
         {
-            string fontPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", "arial.ttf");
-            if (!File.Exists(fontPath))
+            if (_cachedArabicBaseFont == null)
             {
-                fontPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", "tahoma.ttf");
+                string fontPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", "arial.ttf");
+                if (!File.Exists(fontPath))
+                {
+                    fontPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Fonts", "tahoma.ttf");
+                }
+                try
+                {
+                    _cachedArabicBaseFont = BaseFont.CreateFont(fontPath, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
+                }
+                catch { }
             }
-            
-            try
-            {
-                BaseFont bf = BaseFont.CreateFont(fontPath, BaseFont.IDENTITY_H, BaseFont.EMBEDDED);
-                return new Font(bf, size, style, color ?? BaseColor.BLACK);
-            }
-            catch
-            {
-                // Fallback to standard Helvetica if loading native Arabic font fails (though Windows always has Arial)
-                return new Font(Font.FontFamily.HELVETICA, size, style, color ?? BaseColor.BLACK);
-            }
+
+            if (_cachedArabicBaseFont != null)
+                return new Font(_cachedArabicBaseFont, size, style, color ?? BaseColor.BLACK);
+
+            return new Font(Font.FontFamily.HELVETICA, size, style, color ?? BaseColor.BLACK);
         }
 
         private static PdfPCell CreateArabicCell(string text, Font font, int alignment = Element.ALIGN_CENTER, BaseColor? bg = null, int colspan = 1)
@@ -55,7 +61,7 @@ namespace DoubleShoter.Helpers
             cell.PaddingBottom = 7;
             cell.PaddingLeft = 5;
             cell.PaddingRight = 5;
-            cell.BorderColor = new BaseColor(227, 213, 202); // Light Tan border
+            cell.BorderColor = new BaseColor(229, 216, 204); // #E5D8CC Ivory Tan border
             if (bg != null) cell.BackgroundColor = bg;
             return cell;
         }
@@ -92,10 +98,10 @@ namespace DoubleShoter.Helpers
             List<ItemSaleSummary> itemSales, 
             List<ShiftReportRow> shiftReports)
         {
-            // Colors matching the design palette
-            var coffeeDeep = new BaseColor(63, 35, 5);      // #3F2305
-            var coffeeWarm = new BaseColor(140, 98, 57);     // #8C6239
-            var coffeeCream = new BaseColor(245, 235, 224);  // #F5EBE0
+            // Colors matching the Roma Burgundy & Ivory design palette
+            var coffeeDeep = new BaseColor(59, 11, 20);      // #3B0B14 Deep Burgundy
+            var coffeeWarm = new BaseColor(114, 47, 55);     // #722F37 Burgundy
+            var coffeeCream = new BaseColor(250, 247, 242);  // #FAF7F2 Warm Ivory
             var successColor = new BaseColor(45, 106, 79);   // #2D6A4F
             var alertColor = new BaseColor(164, 22, 26);     // #A4161A
             var white = BaseColor.WHITE;
@@ -120,7 +126,7 @@ namespace DoubleShoter.Helpers
                 titleTable.SpacingAfter = 15;
                 titleTable.RunDirection = PdfWriter.RUN_DIRECTION_RTL;
                 
-                var titleCell = CreateArabicCell("☕ OMERTA Cafe", GetArabicFont(22, Font.BOLD, coffeeDeep), Element.ALIGN_CENTER);
+                var titleCell = CreateArabicCell("☕ ROMA Cafe", GetArabicFont(22, Font.BOLD, coffeeDeep), Element.ALIGN_CENTER);
                 titleCell.Border = PdfPCell.NO_BORDER;
                 titleTable.AddCell(titleCell);
 
@@ -257,7 +263,7 @@ namespace DoubleShoter.Helpers
                 var footerTable = new PdfPTable(1);
                 footerTable.WidthPercentage = 100;
                 footerTable.RunDirection = PdfWriter.RUN_DIRECTION_RTL;
-                var footerCell = CreateArabicCell("تم استخراج التقرير تلقائياً بواسطة نظام OMERTA Cafe للقهوة", GetArabicFont(9, Font.ITALIC, coffeeWarm), Element.ALIGN_CENTER);
+                var footerCell = CreateArabicCell("تم استخراج التقرير تلقائياً بواسطة نظام ROMA Cafe لإدارة المقاهي", GetArabicFont(9, Font.ITALIC, coffeeWarm), Element.ALIGN_CENTER);
                 footerCell.Border = PdfPCell.NO_BORDER;
                 footerTable.AddCell(footerCell);
                 document.Add(footerTable);
@@ -271,9 +277,9 @@ namespace DoubleShoter.Helpers
         // ----------------------------------------------------
         public static void ExportInventoryReportPdf(string filePath, List<InventoryItem> inventoryItems)
         {
-            var coffeeDeep = new BaseColor(63, 35, 5);      // #3F2305
-            var coffeeWarm = new BaseColor(140, 98, 57);     // #8C6239
-            var coffeeCream = new BaseColor(245, 235, 224);  // #F5EBE0
+            var coffeeDeep = new BaseColor(59, 11, 20);      // #3B0B14 Deep Burgundy
+            var coffeeWarm = new BaseColor(114, 47, 55);     // #722F37 Burgundy
+            var coffeeCream = new BaseColor(250, 247, 242);  // #FAF7F2 Warm Ivory
             var alertBg = new BaseColor(253, 226, 228);      // Soft red background (#FDE2E4)
             var alertColor = new BaseColor(164, 22, 26);     // #A4161A
             var successColor = new BaseColor(45, 106, 79);   // #2D6A4F
@@ -300,7 +306,7 @@ namespace DoubleShoter.Helpers
                 titleTable.SpacingAfter = 15;
                 titleTable.RunDirection = PdfWriter.RUN_DIRECTION_RTL;
 
-                var titleCell = CreateArabicCell("☕ OMERTA Cafe", GetArabicFont(22, Font.BOLD, coffeeDeep), Element.ALIGN_CENTER);
+                var titleCell = CreateArabicCell("☕ ROMA Cafe", GetArabicFont(22, Font.BOLD, coffeeDeep), Element.ALIGN_CENTER);
                 titleCell.Border = PdfPCell.NO_BORDER;
                 titleTable.AddCell(titleCell);
 
@@ -387,7 +393,7 @@ namespace DoubleShoter.Helpers
                 var footerTable = new PdfPTable(1);
                 footerTable.WidthPercentage = 100;
                 footerTable.RunDirection = PdfWriter.RUN_DIRECTION_RTL;
-                var footerCell = CreateArabicCell("تم جرد المخزن وطباعة المستند تلقائياً بواسطة نظام OMERTA Cafe", GetArabicFont(9, Font.ITALIC, coffeeWarm), Element.ALIGN_CENTER);
+                var footerCell = CreateArabicCell("تم جرد المخزن وطباعة المستند تلقائياً بواسطة نظام ROMA Cafe لإدارة المقاهي", GetArabicFont(9, Font.ITALIC, coffeeWarm), Element.ALIGN_CENTER);
                 footerCell.Border = PdfPCell.NO_BORDER;
                 footerTable.AddCell(footerCell);
                 document.Add(footerTable);
@@ -396,9 +402,10 @@ namespace DoubleShoter.Helpers
             }
         }
 
-        private static string GetUnitAr(string unit)
+        private static string GetUnitAr(string? unit)
         {
-            switch (unit.ToLower())
+            if (string.IsNullOrWhiteSpace(unit)) return string.Empty;
+            switch (unit.ToLowerInvariant())
             {
                 case "grams": return "جرام";
                 case "ml": return "مل";
@@ -408,17 +415,26 @@ namespace DoubleShoter.Helpers
         }
 
         // ----------------------------------------------------
-        // XML Helper for Excel Escape Characters
+        // XML Helper for Excel Escape Characters (strips illegal XML 1.0 control chars)
         // ----------------------------------------------------
         private static string EscapeXml(string? value)
         {
             if (string.IsNullOrEmpty(value)) return string.Empty;
-            return value
-                .Replace("&", "&amp;")
-                .Replace("<", "&lt;")
-                .Replace(">", "&gt;")
-                .Replace("\"", "&quot;")
-                .Replace("'", "&apos;");
+            var sb = new StringBuilder(value.Length);
+            foreach (char c in value)
+            {
+                if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') continue;
+                switch (c)
+                {
+                    case '&': sb.Append("&amp;"); break;
+                    case '<': sb.Append("&lt;"); break;
+                    case '>': sb.Append("&gt;"); break;
+                    case '"': sb.Append("&quot;"); break;
+                    case '\'': sb.Append("&apos;"); break;
+                    default: sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
         }
 
         // ----------------------------------------------------
@@ -528,14 +544,16 @@ namespace DoubleShoter.Helpers
             
             // Row 1: Title
             sb.AppendLine("   <Row ss:Height=\"32\">");
-            sb.AppendLine("    <Cell ss:MergeAcross=\"5\" ss:StyleID=\"TitleStyle\"><Data ss:Type=\"String\">☕ OMERTA Cafe - ملخص مبيعات وجرد الموظفين</Data></Cell>");
+            sb.AppendLine("    <Cell ss:MergeAcross=\"5\" ss:StyleID=\"TitleStyle\"><Data ss:Type=\"String\">☕ ROMA Cafe - ملخص مبيعات وجرد الموظفين</Data></Cell>");
             sb.AppendLine("   </Row>");
             
             // Row 2: Subtitle/Date
             sb.AppendLine("   <Row ss:Height=\"20\">");
-            sb.AppendLine("    <Cell ss:MergeAcross=\"5\"><Data ss:Type=\"String\">" + $"الفترة: من {fromDate:yyyy-MM-dd} إلى {toDate:yyyy-MM-dd} | تاريخ التصدير: {DateTime.Now:yyyy-MM-dd HH:mm:ss}" + "</Data></Cell>");
+            sb.AppendLine("    <Cell ss:MergeAcross=\"5\"><Data ss:Type=\"String\">" + $"الفترة: من {fromDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)} إلى {toDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)} | تاريخ التصدير: {DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)}" + "</Data></Cell>");
             sb.AppendLine("   </Row>");
             sb.AppendLine("   <Row ss:Height=\"15\"></Row>"); // Empty spacer
+
+            double debtSales = Math.Max(0, Math.Round(totalSales - cashSales - cardSales, 2));
 
             // Row 4: Key-Value Summary Block
             sb.AppendLine("   <Row>");
@@ -544,26 +562,31 @@ namespace DoubleShoter.Helpers
             
             sb.AppendLine("   <Row>");
             sb.AppendLine("    <Cell ss:StyleID=\"AltRowStyle\"><Data ss:Type=\"String\">إجمالي المبيعات (الصافي):</Data></Cell>");
-            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + totalSales + "</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + InvNum(totalSales) + "</Data></Cell>");
             sb.AppendLine("   </Row>");
 
             sb.AppendLine("   <Row>");
             sb.AppendLine("    <Cell><Data ss:Type=\"String\">إجمالي الخصومات الممنوحة:</Data></Cell>");
-            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + totalDiscounts + "</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + InvNum(totalDiscounts) + "</Data></Cell>");
             sb.AppendLine("   </Row>");
 
             sb.AppendLine("   <Row>");
             sb.AppendLine("    <Cell ss:StyleID=\"AltRowStyle\"><Data ss:Type=\"String\">مبيعات كاش (النقدي):</Data></Cell>");
-            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + cashSales + "</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + InvNum(cashSales) + "</Data></Cell>");
             sb.AppendLine("   </Row>");
 
             sb.AppendLine("   <Row>");
             sb.AppendLine("    <Cell><Data ss:Type=\"String\">مبيعات بطاقة:</Data></Cell>");
-            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + cardSales + "</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + InvNum(cardSales) + "</Data></Cell>");
             sb.AppendLine("   </Row>");
 
             sb.AppendLine("   <Row>");
-            sb.AppendLine("    <Cell ss:StyleID=\"AltRowStyle\"><Data ss:Type=\"String\">عدد الطلبات المنجزة:</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"AltRowStyle\"><Data ss:Type=\"String\">مبيعات ذمم / دين:</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"CardValueStyle\"><Data ss:Type=\"Number\">" + InvNum(debtSales) + "</Data></Cell>");
+            sb.AppendLine("   </Row>");
+
+            sb.AppendLine("   <Row>");
+            sb.AppendLine("    <Cell><Data ss:Type=\"String\">عدد الطلبات المنجزة:</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"BoldStyle\"><Data ss:Type=\"Number\">" + totalOrdersCount + "</Data></Cell>");
             sb.AppendLine("   </Row>");
             sb.AppendLine("   <Row ss:Height=\"15\"></Row>"); // Spacer
@@ -583,12 +606,12 @@ namespace DoubleShoter.Helpers
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">عجز / زيادة</Data></Cell>");
             sb.AppendLine("   </Row>");
 
-            // Row 9+: Data Rows
+            // Row 9+: Data Rows (Group by CashierId for accuracy)
             var cashierGroup = shiftReports
-                .GroupBy(s => s.CashierName)
+                .GroupBy(s => s.CashierId)
                 .Select(g => new
                 {
-                    CashierName = g.Key,
+                    CashierName = g.First().CashierName,
                     ShiftsCount = g.Count(),
                     TotalCashSales = g.Sum(s => s.CashSales),
                     TotalCardSales = g.Sum(s => s.CardSales),
@@ -604,13 +627,13 @@ namespace DoubleShoter.Helpers
                 sb.AppendLine("   <Row>");
                 sb.AppendLine("    <Cell ss:StyleID=\"BoldStyle\"><Data ss:Type=\"String\">" + EscapeXml(cashr.CashierName) + "</Data></Cell>");
                 sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + cashr.ShiftsCount + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + cashr.TotalCashSales + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + cashr.TotalCardSales + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + cashr.TotalExpenses + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(cashr.TotalCashSales) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(cashr.TotalCardSales) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(cashr.TotalExpenses) + "</Data></Cell>");
                 
-                string discVal = cashr.TotalDiscrepancy.ToString("F2");
-                if (cashr.TotalDiscrepancy < -0.01) discVal = $"-{Math.Abs(cashr.TotalDiscrepancy):F2} (عجز)";
-                else if (cashr.TotalDiscrepancy > 0.01) discVal = $"+{cashr.TotalDiscrepancy:F2} (زيادة)";
+                string discVal = cashr.TotalDiscrepancy.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+                if (cashr.TotalDiscrepancy < -0.01) discVal = $"-{Math.Abs(cashr.TotalDiscrepancy).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} (عجز)";
+                else if (cashr.TotalDiscrepancy > 0.01) discVal = $"+{cashr.TotalDiscrepancy.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)} (زيادة)";
                 else discVal = "0.00 (سليم)";
                 
                 sb.AppendLine("    <Cell" + rowStyle + "><Data ss:Type=\"String\">" + EscapeXml(discVal) + "</Data></Cell>");
@@ -658,7 +681,7 @@ namespace DoubleShoter.Helpers
                 sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + pIdx + "</Data></Cell>");
                 sb.AppendLine("    <Cell ss:StyleID=\"BoldStyle\"><Data ss:Type=\"String\">" + EscapeXml(item.ProductNameAr) + "</Data></Cell>");
                 sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + item.QuantitySold + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + item.TotalRevenue + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(item.TotalRevenue) + "</Data></Cell>");
                 sb.AppendLine("   </Row>");
                 pIdx++;
             }
@@ -684,6 +707,7 @@ namespace DoubleShoter.Helpers
             sb.AppendLine("   <Column ss:Width=\"100\"/>"); // Starting cash
             sb.AppendLine("   <Column ss:Width=\"90\"/>");  // Cash sales
             sb.AppendLine("   <Column ss:Width=\"90\"/>");  // Card sales
+            sb.AppendLine("   <Column ss:Width=\"95\"/>");  // Debt cash repayments
             sb.AppendLine("   <Column ss:Width=\"90\"/>");  // Expenses
             sb.AppendLine("   <Column ss:Width=\"110\"/>"); // Expected
             sb.AppendLine("   <Column ss:Width=\"110\"/>"); // Actual
@@ -696,6 +720,7 @@ namespace DoubleShoter.Helpers
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">البداية كاش</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">مبيعات كاش</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">مبيعات بطاقة</Data></Cell>");
+            sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">تحصيل ذمم كاش</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">المصاريف</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">المتوقع بالصندوق</Data></Cell>");
             sb.AppendLine("    <Cell ss:StyleID=\"HeaderStyle\"><Data ss:Type=\"String\">الفعلي بالصندوق</Data></Cell>");
@@ -710,20 +735,21 @@ namespace DoubleShoter.Helpers
                 sb.AppendLine("   <Row>");
                 sb.AppendLine("    <Cell ss:StyleID=\"BoldStyle\"><Data ss:Type=\"String\">" + EscapeXml(s.CashierName) + "</Data></Cell>");
                 sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + (s.Status == "Open" ? "مفتوحة" : "مغلقة") + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + s.StartTime.ToString("yyyy-MM-dd HH:mm") + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.StartingCash + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.CashSales + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.CardSales + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.TotalExpenses + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.ExpectedEndingCash + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + s.StartTime.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.StartingCash) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.CashSales) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.CardSales) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.DebtCashPayments) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.TotalExpenses) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.ExpectedEndingCash) + "</Data></Cell>");
                 
                 if (s.EndingCash.HasValue)
-                    sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + s.EndingCash.Value + "</Data></Cell>");
+                    sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(s.EndingCash.Value) + "</Data></Cell>");
                 else
                     sb.AppendLine("    <Cell><Data ss:Type=\"String\">قيد العمل</Data></Cell>");
 
                 if (s.Discrepancy.HasValue)
-                    sb.AppendLine("    <Cell" + rowStyle + "><Data ss:Type=\"Number\">" + s.Discrepancy.Value + "</Data></Cell>");
+                    sb.AppendLine("    <Cell" + rowStyle + "><Data ss:Type=\"Number\">" + InvNum(s.Discrepancy.Value) + "</Data></Cell>");
                 else
                     sb.AppendLine("    <Cell><Data ss:Type=\"String\">-</Data></Cell>");
 
@@ -814,7 +840,7 @@ namespace DoubleShoter.Helpers
 
             // Row 1: Title
             sb.AppendLine("   <Row ss:Height=\"32\">");
-            sb.AppendLine("    <Cell ss:MergeAcross=\"5\" ss:StyleID=\"TitleStyle\"><Data ss:Type=\"String\">🌾 OMERTA Cafe - تقرير جرد المخزون والكميات</Data></Cell>");
+            sb.AppendLine("    <Cell ss:MergeAcross=\"5\" ss:StyleID=\"TitleStyle\"><Data ss:Type=\"String\">🌾 ROMA Cafe - تقرير جرد المخزون والكميات</Data></Cell>");
             sb.AppendLine("   </Row>");
             
             // Row 2: Date
@@ -875,9 +901,9 @@ namespace DoubleShoter.Helpers
                 sb.AppendLine("   <Row" + rowStyle + ">");
                 sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + idx + "</Data></Cell>");
                 sb.AppendLine("    <Cell ss:StyleID=\"BoldStyle\"><Data ss:Type=\"String\">" + EscapeXml(item.NameAr) + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + item.StockLevel + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + EscapeXml(GetUnitAr(item.Unit)) + "</Data></Cell>");
-                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + item.MinStockLevel + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(item.StockLevel) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + EscapeXml(GetUnitAr(item.Unit ?? "")) + "</Data></Cell>");
+                sb.AppendLine("    <Cell><Data ss:Type=\"Number\">" + InvNum(item.MinStockLevel) + "</Data></Cell>");
                 sb.AppendLine("    <Cell><Data ss:Type=\"String\">" + EscapeXml(status) + "</Data></Cell>");
                 sb.AppendLine("   </Row>");
                 idx++;

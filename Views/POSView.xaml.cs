@@ -13,5 +13,15 @@ namespace DoubleShoter.Views
         {
             e.Handled = true;
         }
+
+        private void ScrollTablesLeft_Click(object sender, System.Windows.RoutedEventArgs e)
+        {
+            TablesScrollViewer?.ScrollToHorizontalOffset(TablesScrollViewer.HorizontalOffset - 240);
+        }
+
+        private void ScrollTablesRight_Click(object sender, System.Windows.RoutedEventArgs e)
+        {
+            TablesScrollViewer?.ScrollToHorizontalOffset(TablesScrollViewer.HorizontalOffset + 240);
+        }
     }
 }

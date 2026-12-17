@@ -1,20 +1,36 @@
 using System;
+using CommunityToolkit.Mvvm.ComponentModel;
 
 namespace DoubleShoter.Models
 {
-    public class Order
+    public partial class Order : ObservableObject
     {
         public int Id { get; set; }
         public int TableId { get; set; }
+        public int TableNumber { get; set; }
         public int CashierId { get; set; }
+        public int? ShiftId { get; set; }
         public string ItemsJson { get; set; } = "[]"; // Serialized OrderItem list
-        public double Total { get; set; }
-        public string PaymentMethod { get; set; } = "Cash"; // "Cash" or "Card"
-        public string Status { get; set; } = "Active"; // "Active" or "Completed"
+
+        [ObservableProperty]
+        private double _total;
+
+        [ObservableProperty]
+        private string _paymentMethod = "Cash"; // "Cash", "Card", "Debt"
+
+        [ObservableProperty]
+        private string _status = "Active"; // "Active", "Completed", "Cancelled", "Merged", "SplitClosed"
+
         public DateTime CreatedAt { get; set; } = DateTime.Now;
         public DateTime? CompletedAt { get; set; }
-        public double Discount { get; set; } = 0;
-        public string Notes { get; set; } = string.Empty;
+
+        [ObservableProperty]
+        private double _discount = 0;
+
+        [ObservableProperty]
+        private string _notes = string.Empty;
+
+        public int DisplayTableNumber => TableNumber > 0 ? TableNumber : TableId;
     }
 
     public class OrderItem

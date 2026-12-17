@@ -13,13 +13,74 @@ using DoubleShoter.Helpers;
 
 namespace DoubleShoter.ViewModels
 {
-    public partial class POSViewModel : ObservableObject
+    public partial class POSViewModel : ObservableObject, IDisposable
     {
         private readonly MainViewModel _mainViewModel;
         private readonly System.Threading.SemaphoreSlim _posSemaphore = new(1, 1);
+        private bool _isLoadingOrder = false;
+        private int _selectTableGeneration = 0;
+        private int _debtorLoadGeneration = 0;
+        private System.Threading.CancellationTokenSource? _notesDebounceCts;
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, System.Threading.CancellationTokenSource> _saveOrderCtsByTable = new();
+        private bool _disposed = false;
 
         [ObservableProperty]
         private ObservableCollection<Table> _tables = new();
+
+        [ObservableProperty]
+        private string _selectedTableZone = "All"; // "All", "Upper", "Lower", "Outdoor"
+
+        private List<Table> _allMasterTables = new();
+
+        public int TotalTableCount => _allMasterTables.Count;
+        public int UpperTableCount => _allMasterTables.Count(t => t.Number <= 20);
+        public int LowerTableCount => _allMasterTables.Count(t => t.Number >= 21 && t.Number <= 25);
+        public int OutdoorTableCount => _allMasterTables.Count(t => t.Number >= 26);
+
+        [RelayCommand]
+        public void FilterTablesByZone(string zone)
+        {
+            SelectedTableZone = zone;
+            ApplyTableFilter();
+        }
+
+        public void SetMasterTables(List<Table> tables)
+        {
+            _allMasterTables = tables;
+            OnPropertyChanged(nameof(TotalTableCount));
+            OnPropertyChanged(nameof(UpperTableCount));
+            OnPropertyChanged(nameof(LowerTableCount));
+            OnPropertyChanged(nameof(OutdoorTableCount));
+            ApplyTableFilter();
+        }
+
+        private void ApplyTableFilter()
+        {
+            var filtered = SelectedTableZone switch
+            {
+                "Upper" => _allMasterTables.Where(t => t.Number <= 20),
+                "Lower" => _allMasterTables.Where(t => t.Number >= 21 && t.Number <= 25),
+                "Outdoor" => _allMasterTables.Where(t => t.Number >= 26),
+                _ => _allMasterTables
+            };
+
+            Tables.Clear();
+            foreach (var t in filtered)
+            {
+                Tables.Add(t);
+            }
+        }
+
+        private bool IsTableInSelectedZone(Table table)
+        {
+            return SelectedTableZone switch
+            {
+                "Upper" => table.Number <= 20,
+                "Lower" => table.Number >= 21 && table.Number <= 25,
+                "Outdoor" => table.Number >= 26,
+                _ => true
+            };
+        }
 
         [ObservableProperty]
         private ObservableCollection<Category> _categories = new();
@@ -31,6 +92,10 @@ namespace DoubleShoter.ViewModels
         private ObservableCollection<Product> _filteredProducts = new();
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CurrentOrderDisplayTitle))]
+        [NotifyPropertyChangedFor(nameof(CurrentOrderBadgeText))]
+        [NotifyPropertyChangedFor(nameof(CanTransferOrMerge))]
+        [NotifyPropertyChangedFor(nameof(IsTakeawayActive))]
         private Table? _selectedTable = null;
 
         [ObservableProperty]
@@ -43,7 +108,17 @@ namespace DoubleShoter.ViewModels
         private double _activeOrderTotal = 0;
 
         [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CurrentOrderDisplayTitle))]
+        [NotifyPropertyChangedFor(nameof(CanTransferOrMerge))]
         private Order? _activeOrder = null;
+
+        [ObservableProperty]
+        private ObservableCollection<Order> _activeTakeawayOrders = new();
+
+        public string CurrentOrderDisplayTitle => SelectedTable == null ? "الطلب الحالي" : (SelectedTable.IsTakeaway ? $"الطلب الحالي - 📦 سفري (طلب #{ActiveOrder?.Id})" : $"الطلب الحالي - طاولة {SelectedTable.Number}");
+        public string CurrentOrderBadgeText => SelectedTable == null ? "" : (SelectedTable.IsTakeaway ? "📦 سفري (Takeaway)" : (SelectedTable.Status == "Free" ? "طاولة فارغة" : "مشغولة (تعديل)"));
+        public bool CanTransferOrMerge => SelectedTable != null && !SelectedTable.IsTakeaway && SelectedTable.Status == "Occupied" && ActiveOrder != null;
+        public bool IsTakeawayActive => SelectedTable != null && SelectedTable.IsTakeaway;
 
         [ObservableProperty]
         private bool _isOrderSidebarVisible = false;
@@ -73,10 +148,46 @@ namespace DoubleShoter.ViewModels
 
         partial void OnActiveOrderNotesChanged(string value)
         {
-            if (ActiveOrder != null && ActiveOrder.Notes != value)
+            if (_isLoadingOrder || ActiveOrder == null || ActiveOrder.Notes == value) return;
+
+            _notesDebounceCts?.Cancel();
+            _notesDebounceCts?.Dispose();
+            var cts = new System.Threading.CancellationTokenSource();
+            _notesDebounceCts = cts;
+            var token = cts.Token;
+
+            _ = System.Threading.Tasks.Task.Run(async () =>
             {
-                _ = SaveActiveOrder();
-            }
+                try
+                {
+                    await System.Threading.Tasks.Task.Delay(350, token);
+                    if (token.IsCancellationRequested) return;
+                    var disp = Application.Current?.Dispatcher;
+                    if (disp != null)
+                    {
+                        await disp.InvokeAsync(async () =>
+                        {
+                            if (!token.IsCancellationRequested && ActiveOrder != null)
+                            {
+                                await _posSemaphore.WaitAsync();
+                                try
+                                {
+                                    await SaveActiveOrder();
+                                }
+                                finally
+                                {
+                                    _posSemaphore.Release();
+                                }
+                            }
+                        });
+                    }
+                }
+                catch (OperationCanceledException) { }
+                catch (Exception ex)
+                {
+                    System.Diagnostics.Debug.WriteLine($"Error saving order notes: {ex.Message}");
+                }
+            });
         }
 
         public bool IsDiscountApplied => ActiveOrderDiscount > 0.01;
@@ -91,10 +202,7 @@ namespace DoubleShoter.ViewModels
         private POSOrderItem? _itemBeingModified = null;
 
         [ObservableProperty]
-        private ObservableCollection<string> _availableModifiers = new();
-
-        [ObservableProperty]
-        private ObservableCollection<string> _selectedModifiers = new();
+        private ObservableCollection<ModifierOption> _availableModifiers = new();
 
         [ObservableProperty]
         private string _debtorSearchQuery = string.Empty;
@@ -120,16 +228,114 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty]
         private ObservableCollection<DebtPayment> _selectedDebtorPayments = new();
 
+        [ObservableProperty]
+        private bool _isCloudConnected = false;
+
+        [ObservableProperty]
+        private string _cloudConnectionTooltip = "السحابة: جاري الاتصال...";
+
         public static POSViewModel? ActiveInstance { get; private set; }
 
         public POSViewModel(MainViewModel mainViewModel)
         {
             ActiveInstance = this;
             _mainViewModel = mainViewModel;
-            LoadData();
+            _isCloudConnected = DoubleShoter.Services.SupabaseSyncService.Instance.IsConnected;
+            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged += OnCloudConnectionChanged;
+            _ = LoadData();
         }
 
-        public async void LoadData()
+        private void OnCloudConnectionChanged(bool connected)
+        {
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                IsCloudConnected = connected;
+                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            });
+        }
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            try
+            {
+                DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged -= OnCloudConnectionChanged;
+                if (ReferenceEquals(ActiveInstance, this))
+                {
+                    ActiveInstance = null;
+                }
+                _notesDebounceCts?.Cancel();
+                _notesDebounceCts?.Dispose();
+                _notesDebounceCts = null;
+                foreach (var kv in _saveOrderCtsByTable)
+                {
+                    try { kv.Value.Cancel(); kv.Value.Dispose(); } catch { }
+                }
+                _saveOrderCtsByTable.Clear();
+            }
+            catch { }
+        }
+
+        private void ResetActiveOrderState()
+        {
+            _isLoadingOrder = true;
+            try
+            {
+                SelectedTable = null;
+                ActiveOrder = null;
+                ActiveOrderItems.Clear();
+                ActiveOrderDiscount = 0;
+                ActiveOrderNotes = string.Empty;
+                ActiveOrderTotal = 0;
+                IsOrderSidebarVisible = false;
+            }
+            finally
+            {
+                _isLoadingOrder = false;
+            }
+            NotifyOrderHeaderChanged();
+        }
+
+        private void NotifyOrderHeaderChanged()
+        {
+            OnPropertyChanged(nameof(CurrentOrderDisplayTitle));
+            OnPropertyChanged(nameof(CurrentOrderBadgeText));
+            OnPropertyChanged(nameof(CanTransferOrMerge));
+            OnPropertyChanged(nameof(IsTakeawayActive));
+            OnPropertyChanged(nameof(ActiveOrderSubtotal));
+            OnPropertyChanged(nameof(IsDiscountApplied));
+        }
+
+        private void CancelPendingCloudSync(int tableNumber)
+        {
+            if (_saveOrderCtsByTable.TryRemove(tableNumber, out var existingCts))
+            {
+                try { existingCts.Cancel(); existingCts.Dispose(); } catch { }
+            }
+        }
+
+        private static void RecordLocalInteraction(int tableNumber)
+        {
+            var now = DateTime.UtcNow;
+            LastLocalCashierInteraction = now;
+            if (tableNumber > 0)
+            {
+                LastLocalCashierInteractionByTable[tableNumber] = now;
+            }
+        }
+
+        private static bool IsRecentlyEditedLocally(int tableNumber)
+        {
+            if (tableNumber > 0 && LastLocalCashierInteractionByTable.TryGetValue(tableNumber, out var tableEdit))
+            {
+                return (DateTime.UtcNow - tableEdit).TotalSeconds < 10;
+            }
+            return (DateTime.UtcNow - LastLocalCashierInteraction).TotalSeconds < 10;
+        }
+
+        public async Task LoadData()
         {
             try
             {
@@ -137,10 +343,12 @@ namespace DoubleShoter.ViewModels
                 var categories = await Task.Run(() => DatabaseHelper.GetCategories());
                 var products = await Task.Run(() => DatabaseHelper.GetProducts(false));
                 var debtors = await Task.Run(() => DatabaseHelper.GetDebtors());
+                var takeawayOrders = await Task.Run(() => DatabaseHelper.GetActiveTakeawayOrders());
 
-                Tables = new ObservableCollection<Table>(tables);
+                SetMasterTables(tables);
                 Categories = new ObservableCollection<Category>(categories);
                 AllProducts = new ObservableCollection<Product>(products);
+                ActiveTakeawayOrders = new ObservableCollection<Order>(takeawayOrders);
 
                 // Preload all product images in background to disk cache
                 DoubleShoter.Helpers.ImageCacheHelper.PreloadImages(products.Select(p => p.ImagePath));
@@ -170,65 +378,109 @@ namespace DoubleShoter.ViewModels
         }
 
         public static DateTime LastLocalCashierInteraction { get; set; } = DateTime.MinValue;
+        public static System.Collections.Concurrent.ConcurrentDictionary<int, DateTime> LastLocalCashierInteractionByTable { get; } = new();
 
         public async System.Threading.Tasks.Task OnRemoteTableOrderReceivedAsync(int tableNumber, string waiterName, double totalAmount)
         {
+            if (_disposed) return;
+            await _posSemaphore.WaitAsync();
             try
             {
                 var tables = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetTables());
 
-                // Update Tables in-place to avoid breaking WPF selection and UI focus
+                // Update Tables in-place strictly by table Id to avoid Id/Number collisions
                 foreach (var freshTable in tables)
                 {
-                    var existing = Tables.FirstOrDefault(t => t.Id == freshTable.Id || t.Number == freshTable.Number);
+                    var master = _allMasterTables.FirstOrDefault(t => t.Id == freshTable.Id);
+                    if (master != null)
+                    {
+                        master.Status = freshTable.Status;
+                        master.CurrentOrderId = freshTable.CurrentOrderId;
+                    }
+                    else
+                    {
+                        _allMasterTables.Add(freshTable);
+                    }
+
+                    var existing = Tables.FirstOrDefault(t => t.Id == freshTable.Id);
                     if (existing != null)
                     {
                         existing.Status = freshTable.Status;
                         existing.CurrentOrderId = freshTable.CurrentOrderId;
                     }
-                    else
+                    else if (IsTableInSelectedZone(freshTable))
                     {
                         Tables.Add(freshTable);
                     }
                 }
 
                 // If currently viewed table received remote updates (or tableNumber == 0 for general refresh)
-                if (SelectedTable != null && (SelectedTable.Number == tableNumber || tableNumber == 0))
+                if (SelectedTable != null && !SelectedTable.IsTakeaway && (SelectedTable.Number == tableNumber || tableNumber == 0))
                 {
-                    // 🛡️ PROTECT LOCAL CASHIER: If Cashier actively added/modified items in the last 10 seconds, NEVER overwrite local UI!
-                    if ((DateTime.UtcNow - LastLocalCashierInteraction).TotalSeconds < 10)
+                    int currentTableNum = SelectedTable.Number;
+                    // 🛡️ PROTECT LOCAL CASHIER: If Cashier actively modified THIS table in the last 10 seconds, never overwrite local UI!
+                    if (IsRecentlyEditedLocally(currentTableNum))
                     {
                         return;
                     }
 
-                    int currentTableNum = SelectedTable.Number;
-                    var targetTable = Tables.FirstOrDefault(t => t.Number == currentTableNum);
+                    var targetTable = _allMasterTables.FirstOrDefault(t => t.Id == SelectedTable.Id)
+                                      ?? _allMasterTables.FirstOrDefault(t => t.Number == currentTableNum);
                     if (targetTable != null)
                     {
                         SelectedTable = targetTable;
-                        if (targetTable.CurrentOrderId.HasValue)
+                        if (targetTable.CurrentOrderId.HasValue && targetTable.Status == "Occupied")
                         {
                             var order = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(targetTable.CurrentOrderId.Value));
                             if (order != null)
                             {
-                                ActiveOrder = order;
-                                ActiveOrderDiscount = order.Discount;
-                                ActiveOrderNotes = order.Notes ?? string.Empty;
-                                var items = JsonSerializer.Deserialize<List<OrderItem>>(order.ItemsJson) ?? new List<OrderItem>();
-                                var posItems = items.Select(i => new POSOrderItem
+                                _isLoadingOrder = true;
+                                try
                                 {
-                                    ProductId = i.ProductId,
-                                    NameAr = i.NameAr,
-                                    BasePrice = i.Price,
-                                    Quantity = i.Quantity,
-                                    Modifiers = i.Modifiers,
-                                    SelectedSize = i.SelectedSize ?? string.Empty,
-                                    Note = i.Note ?? string.Empty
-                                });
-                                ActiveOrderItems = new ObservableCollection<POSOrderItem>(posItems);
-                                IsOrderSidebarVisible = true;
+                                    ActiveOrder = order;
+                                    ActiveOrderDiscount = order.Discount;
+                                    ActiveOrderNotes = order.Notes ?? string.Empty;
+                                    var items = JsonSerializer.Deserialize<List<OrderItem>>(order.ItemsJson) ?? new List<OrderItem>();
+                                    var posItems = items.Select(i => new POSOrderItem
+                                    {
+                                        ProductId = i.ProductId,
+                                        NameAr = i.NameAr,
+                                        BasePrice = i.Price,
+                                        Quantity = i.Quantity,
+                                        Modifiers = i.Modifiers,
+                                        SelectedSize = i.SelectedSize ?? string.Empty,
+                                        Note = i.Note ?? string.Empty
+                                    });
+                                    ActiveOrderItems = new ObservableCollection<POSOrderItem>(posItems);
+                                    IsOrderSidebarVisible = true;
+                                }
+                                finally
+                                {
+                                    _isLoadingOrder = false;
+                                }
                                 CalculateTotal();
+                                NotifyOrderHeaderChanged();
                             }
+                        }
+                        else
+                        {
+                            // Table has been freed / cancelled from remote Garson!
+                            _isLoadingOrder = true;
+                            try
+                            {
+                                ActiveOrder = null;
+                                ActiveOrderItems.Clear();
+                                ActiveOrderDiscount = 0;
+                                ActiveOrderNotes = string.Empty;
+                                IsOrderSidebarVisible = false;
+                            }
+                            finally
+                            {
+                                _isLoadingOrder = false;
+                            }
+                            CalculateTotal();
+                            NotifyOrderHeaderChanged();
+                            OnPropertyChanged(nameof(ActiveOrderItems));
                         }
                     }
 
@@ -242,18 +494,20 @@ namespace DoubleShoter.ViewModels
             {
                 System.Diagnostics.Debug.WriteLine($"Error on remote order: {ex.Message}");
             }
+            finally
+            {
+                _posSemaphore.Release();
+            }
         }
 
         [RelayCommand]
         private async System.Threading.Tasks.Task SelectTable(Table? table)
         {
+            int gen = System.Threading.Interlocked.Increment(ref _selectTableGeneration);
+
             if (table == null)
             {
-                SelectedTable = null;
-                IsOrderSidebarVisible = false;
-                ActiveOrder = null;
-                ActiveOrderItems.Clear();
-                ActiveOrderTotal = 0;
+                ResetActiveOrderState();
                 return;
             }
 
@@ -264,40 +518,62 @@ namespace DoubleShoter.ViewModels
             if (table.Status == "Occupied" && table.CurrentOrderId.HasValue)
             {
                 var orderId = table.CurrentOrderId.Value;
-                ActiveOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(orderId));
-                if (ActiveOrder != null)
+                var loadedOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(orderId));
+
+                // Discard stale result if user already clicked another table
+                if (gen != System.Threading.Volatile.Read(ref _selectTableGeneration)) return;
+
+                _isLoadingOrder = true;
+                try
                 {
-                    ActiveOrderDiscount = ActiveOrder.Discount;
-                    ActiveOrderNotes = ActiveOrder.Notes ?? string.Empty;
-                    var items = JsonSerializer.Deserialize<List<OrderItem>>(ActiveOrder.ItemsJson) ?? new List<OrderItem>();
-                    var posItems = items.Select(i => new POSOrderItem
+                    ActiveOrder = loadedOrder;
+                    if (ActiveOrder != null)
                     {
-                        ProductId = i.ProductId,
-                        NameAr = i.NameAr,
-                        BasePrice = i.Price,
-                        Quantity = i.Quantity,
-                        Modifiers = i.Modifiers,
-                        SelectedSize = i.SelectedSize ?? string.Empty,
-                        Note = i.Note ?? string.Empty
-                    });
-                    ActiveOrderItems = new ObservableCollection<POSOrderItem>(posItems);
+                        ActiveOrderDiscount = ActiveOrder.Discount;
+                        ActiveOrderNotes = ActiveOrder.Notes ?? string.Empty;
+                        var items = JsonSerializer.Deserialize<List<OrderItem>>(ActiveOrder.ItemsJson) ?? new List<OrderItem>();
+                        var posItems = items.Select(i => new POSOrderItem
+                        {
+                            ProductId = i.ProductId,
+                            NameAr = i.NameAr,
+                            BasePrice = i.Price,
+                            Quantity = i.Quantity,
+                            Modifiers = i.Modifiers,
+                            SelectedSize = i.SelectedSize ?? string.Empty,
+                            Note = i.Note ?? string.Empty
+                        });
+                        ActiveOrderItems = new ObservableCollection<POSOrderItem>(posItems);
+                    }
+                    else
+                    {
+                        ActiveOrderItems.Clear();
+                        ActiveOrderDiscount = 0;
+                        ActiveOrderNotes = string.Empty;
+                    }
                 }
-                else
+                finally
                 {
-                    ActiveOrderItems.Clear();
-                    ActiveOrderDiscount = 0;
-                    ActiveOrderNotes = string.Empty;
+                    _isLoadingOrder = false;
                 }
             }
             else
             {
-                ActiveOrder = null;
-                ActiveOrderItems.Clear();
-                ActiveOrderDiscount = 0;
-                ActiveOrderNotes = string.Empty;
+                _isLoadingOrder = true;
+                try
+                {
+                    ActiveOrder = null;
+                    ActiveOrderItems.Clear();
+                    ActiveOrderDiscount = 0;
+                    ActiveOrderNotes = string.Empty;
+                }
+                finally
+                {
+                    _isLoadingOrder = false;
+                }
             }
 
             CalculateTotal();
+            NotifyOrderHeaderChanged();
         }
 
         [RelayCommand]
@@ -349,6 +625,10 @@ namespace DoubleShoter.ViewModels
                 }
 
                 CalculateTotal();
+            OnPropertyChanged(nameof(CurrentOrderDisplayTitle));
+            OnPropertyChanged(nameof(CurrentOrderBadgeText));
+            OnPropertyChanged(nameof(CanTransferOrMerge));
+            OnPropertyChanged(nameof(IsTakeawayActive));
             }
             catch (Exception ex)
             {
@@ -406,33 +686,36 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async System.Threading.Tasks.Task AddProductToOrder(Product product)
         {
+            DoubleShoter.Helpers.SoundHelper.PlayClick();
+            if (SelectedTable == null)
+            {
+                MessageBox.Show("الرجاء اختيار طاولة أولاً لفتح الطلب.");
+                return;
+            }
+
+            // Show modal size dialog BEFORE acquiring _posSemaphore so we never hold locks across UI dialogs
+            ProductSize? selectedSizeObj = null;
+            if (product.HasSizes)
+            {
+                if (product.Sizes.Count == 1)
+                {
+                    selectedSizeObj = product.Sizes[0];
+                }
+                else
+                {
+                    selectedSizeObj = DoubleShoter.Views.SelectSizeDialog.Show(
+                        Application.Current.MainWindow,
+                        product.NameAr,
+                        product.Sizes
+                    );
+                    if (selectedSizeObj == null) return; // User cancelled size selection
+                }
+            }
+
             await _posSemaphore.WaitAsync();
             try
             {
-                DoubleShoter.Helpers.SoundHelper.PlayClick();
-                if (SelectedTable == null)
-                {
-                    MessageBox.Show("الرجاء اختيار طاولة أولاً لفتح الطلب.");
-                    return;
-                }
-
-                ProductSize? selectedSizeObj = null;
-                if (product.HasSizes)
-                {
-                    if (product.Sizes.Count == 1)
-                    {
-                        selectedSizeObj = product.Sizes[0];
-                    }
-                    else
-                    {
-                        selectedSizeObj = DoubleShoter.Views.SelectSizeDialog.Show(
-                            Application.Current.MainWindow,
-                            product.NameAr,
-                            product.Sizes
-                        );
-                        if (selectedSizeObj == null) return; // User cancelled size selection
-                    }
-                }
+                if (SelectedTable == null) return;
 
                 // Auto-open table if free
                 if (SelectedTable.Status == "Free")
@@ -444,10 +727,16 @@ namespace DoubleShoter.ViewModels
 
                 string sizeName = selectedSizeObj?.Name ?? string.Empty;
                 double itemPrice = selectedSizeObj != null ? selectedSizeObj.Price : product.Price;
-                string displayName = string.IsNullOrEmpty(sizeName) ? product.NameAr : $"{product.NameAr} ({sizeName})";
+                // Keep NameAr pure (POSView and PrinterHelper display SelectedSize cleanly without duplicating it)
+                string displayName = product.NameAr;
 
-                // Check if item already exists in the active order (with same size and no modifiers initially)
-                var existingItem = ActiveOrderItems.FirstOrDefault(i => i.ProductId == product.Id && i.SelectedSize == sizeName && string.IsNullOrEmpty(i.Modifiers));
+                // Check if item already exists in the active order (same size, price, no modifiers, and no note)
+                var existingItem = ActiveOrderItems.FirstOrDefault(i =>
+                    i.ProductId == product.Id &&
+                    string.Equals(i.SelectedSize ?? "", sizeName, StringComparison.Ordinal) &&
+                    Math.Abs(i.BasePrice - itemPrice) < 0.001 &&
+                    string.IsNullOrEmpty(i.Modifiers) &&
+                    string.IsNullOrEmpty(i.Note));
                 if (existingItem != null)
                 {
                     existingItem.Quantity++;
@@ -466,6 +755,7 @@ namespace DoubleShoter.ViewModels
                 }
 
                 CalculateTotal();
+                NotifyOrderHeaderChanged();
                 await SaveActiveOrder();
             }
             finally
@@ -477,11 +767,13 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async System.Threading.Tasks.Task IncrementItem(POSOrderItem item)
         {
+            if (item == null || !item.IsEditableItem) return;
             await _posSemaphore.WaitAsync();
             try
             {
                 item.Quantity++;
                 CalculateTotal();
+                NotifyOrderHeaderChanged();
                 await SaveActiveOrder();
             }
             finally
@@ -493,6 +785,7 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async System.Threading.Tasks.Task DecrementItem(POSOrderItem item)
         {
+            if (item == null || !item.IsEditableItem) return;
             await _posSemaphore.WaitAsync();
             try
             {
@@ -505,6 +798,7 @@ namespace DoubleShoter.ViewModels
                     ActiveOrderItems.Remove(item);
                 }
                 CalculateTotal();
+                NotifyOrderHeaderChanged();
                 await SaveActiveOrder();
             }
             finally
@@ -516,11 +810,18 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async System.Threading.Tasks.Task RemoveItem(POSOrderItem item)
         {
+            if (item == null) return;
+            if (!item.IsEditableItem)
+            {
+                ToastManager.ShowWarning("لا يمكن حذف سطر دفعة جزئية مسددة مسبقاً.", "حماية الفاتورة");
+                return;
+            }
             await _posSemaphore.WaitAsync();
             try
             {
                 ActiveOrderItems.Remove(item);
                 CalculateTotal();
+                NotifyOrderHeaderChanged();
                 await SaveActiveOrder();
             }
             finally
@@ -533,36 +834,46 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private void OpenModifiers(POSOrderItem item)
         {
+            if (item == null || !item.IsEditableItem) return;
             ItemBeingModified = item;
-            
-            // Fetch product modifiers definition
+
+            var currentMods = new HashSet<string>(
+                (item.Modifiers ?? string.Empty).Split(new[] { ", ", "," }, StringSplitOptions.RemoveEmptyEntries).Select(s => s.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            var options = new ObservableCollection<ModifierOption>();
             var product = AllProducts.FirstOrDefault(p => p.Id == item.ProductId);
-            if (product != null)
+            if (product != null && !string.IsNullOrWhiteSpace(product.ModifiersJson))
             {
-                var mods = JsonSerializer.Deserialize<List<string>>(product.ModifiersJson) ?? new List<string>();
-                AvailableModifiers = new ObservableCollection<string>(mods);
-            }
-            else
-            {
-                AvailableModifiers.Clear();
+                try
+                {
+                    var mods = JsonSerializer.Deserialize<List<string>>(product.ModifiersJson) ?? new List<string>();
+                    foreach (var m in mods.Where(x => !string.IsNullOrWhiteSpace(x)))
+                    {
+                        options.Add(new ModifierOption { Name = m.Trim(), IsSelected = currentMods.Contains(m.Trim()) });
+                    }
+                }
+                catch { }
             }
 
-            var currentMods = item.Modifiers.Split(new[] { ", " }, StringSplitOptions.RemoveEmptyEntries);
-            SelectedModifiers = new ObservableCollection<string>(currentMods);
+            // Preserve any existing custom modifiers that aren't in the product template
+            foreach (var existing in currentMods)
+            {
+                if (!options.Any(o => o.Name.Equals(existing, StringComparison.OrdinalIgnoreCase)))
+                {
+                    options.Add(new ModifierOption { Name = existing, IsSelected = true });
+                }
+            }
+
+            AvailableModifiers = options;
             IsModifiersModalOpen = true;
         }
 
         [RelayCommand]
-        private void ToggleModifier(string modifier)
+        private void ToggleModifier(ModifierOption? option)
         {
-            if (SelectedModifiers.Contains(modifier))
-            {
-                SelectedModifiers.Remove(modifier);
-            }
-            else
-            {
-                SelectedModifiers.Add(modifier);
-            }
+            if (option == null) return;
+            option.IsSelected = !option.IsSelected;
         }
 
         [RelayCommand]
@@ -573,7 +884,7 @@ namespace DoubleShoter.ViewModels
             {
                 if (ItemBeingModified != null)
                 {
-                    ItemBeingModified.Modifiers = string.Join(", ", SelectedModifiers);
+                    ItemBeingModified.Modifiers = string.Join(", ", AvailableModifiers.Where(m => m.IsSelected).Select(m => m.Name));
                     await SaveActiveOrder();
                 }
                 IsModifiersModalOpen = false;
@@ -634,26 +945,50 @@ namespace DoubleShoter.ViewModels
         {
             if (SelectedTable == null || ActiveOrder == null || ActiveOrderItems.Count == 0) return;
 
+            Order? freshOrder = null;
+            Table currentTableSnapshot = SelectedTable;
+
+            // Flush active order to DB under lock, then RELEASE lock before showing modal dialog
             await _posSemaphore.WaitAsync();
             try
             {
-                // Save active order first to make sure everything is in DB
                 await SaveActiveOrder();
-
-                // Load a fresh copy from database to avoid out-of-sync data
                 var orderId = ActiveOrder.Id;
-                var freshOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(orderId));
-                if (freshOrder == null) return;
+                freshOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(orderId));
+            }
+            finally
+            {
+                _posSemaphore.Release();
+            }
 
-                var dialog = new DoubleShoter.Views.SplitBillDialog(SelectedTable, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1);
-                dialog.Owner = Application.Current.MainWindow;
-                if (dialog.ShowDialog() == true)
+            if (freshOrder == null) return;
+
+            var dialog = new DoubleShoter.Views.SplitBillDialog(currentTableSnapshot, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1);
+            dialog.Owner = Application.Current.MainWindow;
+            if (dialog.ShowDialog() == true)
+            {
+                RecordLocalInteraction(currentTableSnapshot.Number);
+
+                if (currentTableSnapshot.IsTakeaway)
                 {
-                    LastLocalCashierInteraction = DateTime.UtcNow;
-                    var tableId = SelectedTable.Id;
+                    var takeaways = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetActiveTakeawayOrders());
+                    ActiveTakeawayOrders = new ObservableCollection<Order>(takeaways);
+                    var remainingOrder = takeaways.FirstOrDefault(o => o.Id == freshOrder.Id);
+                    if (remainingOrder != null)
+                    {
+                        await OpenTakeaway(remainingOrder);
+                    }
+                    else
+                    {
+                        ResetActiveOrderState();
+                    }
+                }
+                else
+                {
+                    var tableId = currentTableSnapshot.Id;
                     var tables = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetTables());
-                    Tables = new ObservableCollection<Table>(tables);
-                    var updatedTable = Tables.FirstOrDefault(t => t.Id == tableId);
+                    SetMasterTables(tables);
+                    var updatedTable = _allMasterTables.FirstOrDefault(t => t.Id == tableId);
                     if (updatedTable != null && updatedTable.Status == "Occupied")
                     {
                         await SelectTable(updatedTable);
@@ -662,6 +997,236 @@ namespace DoubleShoter.ViewModels
                     {
                         await SelectTable(null);
                     }
+                }
+            }
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task OpenTransferTableDialog()
+        {
+            if (SelectedTable == null || SelectedTable.IsTakeaway || SelectedTable.Status != "Occupied" || ActiveOrder == null)
+            {
+                MessageBox.Show("يرجى اختيار طاولة مشغولة تحتوي على طلب لنقلها.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var allTables = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetTables());
+            var freeTables = allTables.Where(t => t.Status == "Free" && t.Number != SelectedTable.Number).ToList();
+
+            if (freeTables.Count == 0)
+            {
+                MessageBox.Show("لا توجد طاولات فارغة متاحة حالياً للنقل إليها.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var dialog = new DoubleShoter.Views.TransferTableDialog(SelectedTable, freeTables);
+            dialog.Owner = Application.Current.MainWindow;
+            if (dialog.ShowDialog() == true && dialog.SelectedTargetTable != null)
+            {
+                var target = dialog.SelectedTargetTable;
+                var sourceTableNum = SelectedTable.Number;
+                var sourceTableId = SelectedTable.Id;
+                var targetTableNum = target.Number;
+                var targetTableId = target.Id;
+                var orderId = ActiveOrder.Id;
+                var userId = _mainViewModel.CurrentUser?.Id ?? 1;
+                var cashierName = _mainViewModel.CurrentUser?.Username ?? "كاشير";
+
+                await _posSemaphore.WaitAsync();
+                try
+                {
+                    CancelPendingCloudSync(sourceTableNum);
+                    RecordLocalInteraction(sourceTableNum);
+                    RecordLocalInteraction(targetTableNum);
+                    await System.Threading.Tasks.Task.Run(() => DatabaseHelper.TransferTable(sourceTableId, targetTableId, orderId, userId, cashierName, sourceTableNum, targetTableNum));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"خطأ أثناء نقل الطاولة: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+                finally
+                {
+                    _posSemaphore.Release();
+                }
+
+                // Cloud sync
+                _ = DoubleShoter.Services.SupabaseSyncService.Instance.TransferTableInCloudAsync(sourceTableId, sourceTableNum, targetTableId, targetTableNum, orderId, cashierName);
+
+                DoubleShoter.Helpers.SoundHelper.PlaySuccess();
+                MessageBox.Show($"تم نقل الطلب بنجاح من طاولة {sourceTableNum} إلى طاولة {targetTableNum}.", "تم النقل", MessageBoxButton.OK, MessageBoxImage.Information);
+
+                await LoadData();
+                var newSelected = _allMasterTables.FirstOrDefault(t => t.Number == targetTableNum);
+                if (newSelected != null)
+                {
+                    await SelectTable(newSelected);
+                }
+            }
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task OpenMergeTablesDialog()
+        {
+            if (SelectedTable == null || SelectedTable.IsTakeaway || SelectedTable.Status != "Occupied" || ActiveOrder == null)
+            {
+                MessageBox.Show("يرجى اختيار طاولة مشغولة تحتوي على طلب لدمجها.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            var allTables = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetTables());
+            var otherOccupiedTables = allTables.Where(t => t.Status == "Occupied" && t.Number != SelectedTable.Number && t.CurrentOrderId.HasValue).ToList();
+
+            if (otherOccupiedTables.Count == 0)
+            {
+                MessageBox.Show("لا توجد طاولات مشغولة أخرى لدمج الطلب معها.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
+
+            var dialog = new DoubleShoter.Views.MergeTablesDialog(SelectedTable, otherOccupiedTables);
+            dialog.Owner = Application.Current.MainWindow;
+            if (dialog.ShowDialog() == true && dialog.SelectedTargetTable != null)
+            {
+                var target = dialog.SelectedTargetTable;
+                var sourceTableNum = SelectedTable.Number;
+                var sourceTableId = SelectedTable.Id;
+                var targetTableNum = target.Number;
+                var targetTableId = target.Id;
+                var sourceOrderId = ActiveOrder.Id;
+                var targetOrderId = target.CurrentOrderId!.Value;
+                var userId = _mainViewModel.CurrentUser?.Id ?? 1;
+                var cashierName = _mainViewModel.CurrentUser?.Username ?? "كاشير";
+
+                Order? freshTargetOrder = null;
+                await _posSemaphore.WaitAsync();
+                try
+                {
+                    CancelPendingCloudSync(sourceTableNum);
+                    CancelPendingCloudSync(targetTableNum);
+                    RecordLocalInteraction(sourceTableNum);
+                    RecordLocalInteraction(targetTableNum);
+                    await System.Threading.Tasks.Task.Run(() => DatabaseHelper.MergeTables(sourceTableId, targetTableId, sourceOrderId, targetOrderId, userId, cashierName, sourceTableNum, targetTableNum));
+                    freshTargetOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(targetOrderId));
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"خطأ أثناء دمج الطاولات: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+                    return;
+                }
+                finally
+                {
+                    _posSemaphore.Release();
+                }
+
+                // Cloud sync including preserved discount and merged notes
+                var mergedItems = freshTargetOrder != null ? (JsonSerializer.Deserialize<List<OrderItem>>(freshTargetOrder.ItemsJson) ?? new List<OrderItem>()) : new List<OrderItem>();
+                var newTotal = freshTargetOrder?.Total ?? 0;
+                var newDiscount = freshTargetOrder?.Discount ?? 0;
+                var newNotes = freshTargetOrder?.Notes ?? string.Empty;
+                _ = DoubleShoter.Services.SupabaseSyncService.Instance.MergeTablesInCloudAsync(sourceTableId, sourceTableNum, targetTableId, targetTableNum, sourceOrderId, targetOrderId, mergedItems, newTotal, cashierName, newDiscount, newNotes);
+
+                DoubleShoter.Helpers.SoundHelper.PlaySuccess();
+                MessageBox.Show($"تم دمج طاولة {sourceTableNum} مع طاولة {targetTableNum} بنجاح.", "تم الدمج", MessageBoxButton.OK, MessageBoxImage.Information);
+
+                await LoadData();
+                var newSelected = _allMasterTables.FirstOrDefault(t => t.Number == targetTableNum);
+                if (newSelected != null)
+                {
+                    await SelectTable(newSelected);
+                }
+            }
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task OpenTakeaway(Order? existingOrder = null)
+        {
+            DoubleShoter.Helpers.SoundHelper.PlayClick();
+
+            var takeawayTable = new Table
+            {
+                Id = 0,
+                Number = 0,
+                Status = "Occupied"
+            };
+
+            if (existingOrder != null)
+            {
+                var freshOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(existingOrder.Id)) ?? existingOrder;
+                _isLoadingOrder = true;
+                try
+                {
+                    SelectedTable = takeawayTable;
+                    takeawayTable.CurrentOrderId = freshOrder.Id;
+                    ActiveOrder = freshOrder;
+                    ActiveOrderDiscount = freshOrder.Discount;
+                    ActiveOrderNotes = freshOrder.Notes ?? string.Empty;
+                    var items = JsonSerializer.Deserialize<List<OrderItem>>(freshOrder.ItemsJson) ?? new List<OrderItem>();
+                    var posItems = items.Select(i => new POSOrderItem
+                    {
+                        ProductId = i.ProductId,
+                        NameAr = i.NameAr,
+                        BasePrice = i.Price,
+                        Quantity = i.Quantity,
+                        Modifiers = i.Modifiers,
+                        SelectedSize = i.SelectedSize ?? string.Empty,
+                        Note = i.Note ?? string.Empty
+                    });
+                    ActiveOrderItems = new ObservableCollection<POSOrderItem>(posItems);
+                    IsOrderSidebarVisible = true;
+                }
+                finally
+                {
+                    _isLoadingOrder = false;
+                }
+                CalculateTotal();
+            }
+            else
+            {
+                var userId = _mainViewModel.CurrentUser?.Id ?? 1;
+                var newOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.OpenTakeawayOrder(userId, "طلب سفري مباشر"));
+                ActiveTakeawayOrders.Insert(0, newOrder);
+
+                _isLoadingOrder = true;
+                try
+                {
+                    SelectedTable = takeawayTable;
+                    takeawayTable.CurrentOrderId = newOrder.Id;
+                    ActiveOrder = newOrder;
+                    ActiveOrderDiscount = 0;
+                    ActiveOrderNotes = "طلب سفري مباشر";
+                    ActiveOrderItems.Clear();
+                    IsOrderSidebarVisible = true;
+                }
+                finally
+                {
+                    _isLoadingOrder = false;
+                }
+                CalculateTotal();
+            }
+
+            NotifyOrderHeaderChanged();
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task CancelTakeaway(Order? order)
+        {
+            if (order == null) return;
+            var result = MessageBox.Show($"هل أنت متأكد من إلغاء طلب السفري #{order.Id}؟", "تأكيد الإلغاء", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+            if (result != MessageBoxResult.Yes) return;
+
+            await _posSemaphore.WaitAsync();
+            try
+            {
+                var userId = _mainViewModel.CurrentUser?.Id ?? 1;
+                var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
+                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelTakeawayOrder(order.Id));
+                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إلغاء طلب سفري", $"إلغاء الطلب السفري رقم #{order.Id} بمبلغ {order.Total:F2} ₪"));
+                ActiveTakeawayOrders.Remove(order);
+                DoubleShoter.Helpers.SoundHelper.PlayReject();
+
+                if (SelectedTable != null && SelectedTable.IsTakeaway && ActiveOrder?.Id == order.Id)
+                {
+                    ResetActiveOrderState();
                 }
             }
             finally
@@ -740,54 +1305,104 @@ namespace DoubleShoter.ViewModels
                 }
             }
 
-            // Confirm checkout
+            // Confirm checkout (Skip confirmation popup for Cash for fast 1-click cashier workflow)
+            bool isTakeaway = SelectedTable.IsTakeaway;
             string methodAr = paymentMethod == "Cash" ? "نقداً (كاش)" : (paymentMethod == "Card" ? "بطاقة" : $"دين على ذمة {debtorName}");
-            var msg = $"هل أنت متأكد من دفع {ActiveOrderTotal:F2} ₪ باستخدام {methodAr} وإغلاق طاولة {SelectedTable.Number}؟";
-            var result = MessageBox.Show(msg, "تأكيد الدفع وإنهاء الطاولة", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
-            if (result != MessageBoxResult.Yes) return;
+            string tableDesc = isTakeaway ? $"الطلب السفري #{ActiveOrder.Id}" : $"طاولة {SelectedTable.Number}";
+
+            if (paymentMethod != "Cash")
+            {
+                var msg = $"هل أنت متأكد من دفع {ActiveOrderTotal:F2} ₪ باستخدام {methodAr} وإغلاق {tableDesc}؟";
+                var result = MessageBox.Show(msg, "تأكيد الدفع وإنهاء الطلب", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+                if (result != MessageBoxResult.Yes) return;
+            }
 
             await _posSemaphore.WaitAsync();
             try
             {
+                // Auto-sync active shift so order shiftId is accurately recorded
+                if (_mainViewModel.ActiveShift == null)
+                {
+                    _mainViewModel.ActiveShift = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetActiveShift());
+                }
+
                 // Cancel any pending debounced cloud sync for this table
-                _saveOrderCts?.Cancel();
-                _saveOrderCts = null;
-                LastLocalCashierInteraction = DateTime.UtcNow;
+                CancelPendingCloudSync(SelectedTable.Number);
+                RecordLocalInteraction(SelectedTable.Number);
+
+                // Ensure latest items/notes/discount are flushed to DB before closing
+                await SaveActiveOrder();
 
                 var tableId = SelectedTable.Id;
+                var tableNumber = SelectedTable.Number;
                 var orderId = ActiveOrder.Id;
                 var userId = _mainViewModel.CurrentUser?.Id ?? 1;
                 var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
                 var total = ActiveOrderTotal;
+                var discountSnapshot = ActiveOrderDiscount;
+                var notesSnapshot = ActiveOrderNotes;
+                var itemsSnapshot = ActiveOrderItems.ToList();
 
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CloseTableAndPay(tableId, orderId, paymentMethod, userId, debtorId, debtNotes));
-                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "دفع وإنهاء طاولة", $"دفع وإغلاق طاولة {SelectedTable.Number} بمبلغ {total:F2} ₪ باستخدام {methodAr}" + (paymentMethod == "Debt" ? $" (على حساب الزبون: {debtorName})" : "")));
+                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "دفع وإنهاء طلب", $"دفع وإغلاق {tableDesc} بمبلغ {total:F2} ₪ باستخدام {methodAr}" + (paymentMethod == "Debt" ? $" (على حساب الزبون: {debtorName})" : "")));
                 
-                // Realtime Cloud Sync: Free Table on Waiters' phones
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, SelectedTable.Number, orderId, "Paid");
+                // Realtime Cloud Sync: Free Table on Waiters' phones (only for actual tables)
+                if (!isTakeaway)
+                {
+                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, tableNumber, orderId, "Paid");
+                }
+                else
+                {
+                    var existingTakeaway = ActiveTakeawayOrders.FirstOrDefault(o => o.Id == orderId);
+                    if (existingTakeaway != null)
+                    {
+                        ActiveTakeawayOrders.Remove(existingTakeaway);
+                    }
+                }
                 
-                // Auto-Print Receipt if enabled
+                // Auto-Print Receipt: Honors AutoPrintOnPayment setting; opens cash drawer ONLY on Cash payments
                 try
                 {
                     SettingsHelper.Load();
-                    if (SettingsHelper.Current.AutoPrintOnPayment && !string.IsNullOrEmpty(SettingsHelper.Current.PrinterName))
+                    string targetPrinter = SettingsHelper.Current.PrinterName;
+                    if (string.IsNullOrWhiteSpace(targetPrinter))
                     {
-                        PrinterHelper.PrintReceiptDirect(
-                            SelectedTable.Number,
+                        targetPrinter = PrinterHelper.GetInstalledPrinters()
+                            .FirstOrDefault(p => !IsVirtualPrinter(p)) ?? string.Empty;
+                    }
+
+                    // Cash 1-click checkout ALWAYS auto-prints if a real printer is available; Card/Debt follow AutoPrintOnPayment
+                    bool shouldPrint = ((paymentMethod == "Cash") || SettingsHelper.Current.AutoPrintOnPayment) && !string.IsNullOrWhiteSpace(targetPrinter);
+
+                    if (shouldPrint)
+                    {
+                        string badgeText = SettingsHelper.Current.ShowReceiptBadge 
+                            ? (!string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptCashierBadge) 
+                                ? SettingsHelper.Current.ReceiptCashierBadge 
+                                : (isTakeaway ? "📦 فاتورة سفري (Takeaway)" : "🧾 فاتورة حساب")) 
+                            : "";
+
+                        PrinterHelper.PrintReceiptDirectWithOptions(
+                            tableNumber,
                             orderId,
                             cashierUsername,
-                            ActiveOrderItems.ToList(),
+                            itemsSnapshot,
                             total,
-                            ActiveOrderDiscount,
-                            ActiveOrderNotes,
-                            SettingsHelper.Current.ShowReceiptBadge ? (!string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptCashierBadge) ? SettingsHelper.Current.ReceiptCashierBadge : "🧾 فاتورة حساب") : "",
-                            SettingsHelper.Current.PrinterName);
+                            discountSnapshot,
+                            notesSnapshot,
+                            badgeText,
+                            openCashDrawer: paymentMethod == "Cash",
+                            requireAllPrinters: false,
+                            targetPrinter);
                     }
                 }
                 catch (Exception exPrint)
                 {
                     System.Diagnostics.Debug.WriteLine($"Auto-print failed: {exPrint.Message}");
                 }
+
+                // Audio feedback: Play success chime on payment
+                DoubleShoter.Helpers.SoundHelper.PlaySuccess();
 
                 // Update table state in-memory instantly
                 var currentTable = SelectedTable;
@@ -797,12 +1412,8 @@ namespace DoubleShoter.ViewModels
                     currentTable.CurrentOrderId = null;
                 }
 
-                // Clear state
-                SelectedTable = null;
-                ActiveOrder = null;
-                ActiveOrderItems.Clear();
-                ActiveOrderTotal = 0;
-                IsOrderSidebarVisible = false;
+                // Clear state cleanly including discount & notes
+                ResetActiveOrderState();
             }
             catch (Exception ex)
             {
@@ -814,10 +1425,49 @@ namespace DoubleShoter.ViewModels
             }
         }
 
+        private static bool IsVirtualPrinter(string printerName)
+        {
+            if (string.IsNullOrWhiteSpace(printerName)) return true;
+            return printerName.Contains("Print to PDF", StringComparison.OrdinalIgnoreCase) ||
+                   printerName.Contains("XPS Document", StringComparison.OrdinalIgnoreCase) ||
+                   printerName.Contains("OneNote", StringComparison.OrdinalIgnoreCase) ||
+                   printerName.Equals("Fax", StringComparison.OrdinalIgnoreCase);
+        }
+
         [RelayCommand]
         private async System.Threading.Tasks.Task CancelActiveOrder()
         {
             if (SelectedTable == null) return;
+
+            if (SelectedTable.IsTakeaway)
+            {
+                var orderId = ActiveOrder?.Id;
+                var orderTotal = ActiveOrderTotal;
+                var confirm = MessageBox.Show($"هل أنت متأكد من إلغاء طلب السفري #{orderId}؟", "تأكيد إلغاء الطلب السفري", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+                if (confirm != MessageBoxResult.Yes) return;
+
+                await _posSemaphore.WaitAsync();
+                try
+                {
+                    if (orderId.HasValue)
+                    {
+                        var userId = _mainViewModel.CurrentUser?.Id ?? 1;
+                        var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
+                        await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelTakeawayOrder(orderId.Value));
+                        await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إلغاء طلب سفري", $"إلغاء الطلب السفري رقم #{orderId.Value} بمبلغ {orderTotal:F2} ₪"));
+                        var existing = ActiveTakeawayOrders.FirstOrDefault(o => o.Id == orderId.Value);
+                        if (existing != null) ActiveTakeawayOrders.Remove(existing);
+                    }
+
+                    DoubleShoter.Helpers.SoundHelper.PlayReject();
+                    ResetActiveOrderState();
+                }
+                finally
+                {
+                    _posSemaphore.Release();
+                }
+                return;
+            }
 
             string confirmMsg = SelectedTable.Status == "Occupied" && ActiveOrderItems.Count > 0
                 ? $"هل أنت متأكد من إلغاء طلب طاولة {SelectedTable.Number} وإخلائها؟"
@@ -830,20 +1480,20 @@ namespace DoubleShoter.ViewModels
             try
             {
                 // Cancel any pending debounced cloud sync for this table
-                _saveOrderCts?.Cancel();
-                _saveOrderCts = null;
-                LastLocalCashierInteraction = DateTime.UtcNow;
+                CancelPendingCloudSync(SelectedTable.Number);
+                RecordLocalInteraction(SelectedTable.Number);
 
                 var tableId = SelectedTable.Id;
+                var tableNumber = SelectedTable.Number;
                 var orderId = ActiveOrder?.Id;
                 var userId = _mainViewModel.CurrentUser?.Id ?? 1;
                 var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
 
-                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إخلاء طاولة وإلغاء طلب", $"إلغاء وإخلاء طاولة {SelectedTable.Number} وإلغاء الطلب النشط رقم {orderId}"));
+                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إخلاء طاولة وإلغاء طلب", $"إلغاء وإخلاء طاولة {tableNumber} وإلغاء الطلب النشط رقم {orderId}"));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelActiveOrderAndFreeTable(tableId, orderId));
                 
                 // Realtime Cloud Sync: Free Table on Waiters' phones
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, SelectedTable.Number, orderId, "Cancelled");
+                _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, tableNumber, orderId, "Cancelled");
 
                 // Play Sound
                 DoubleShoter.Helpers.SoundHelper.PlayReject();
@@ -856,12 +1506,8 @@ namespace DoubleShoter.ViewModels
                     currentTable.CurrentOrderId = null;
                 }
 
-                // Clear state
-                SelectedTable = null;
-                ActiveOrder = null;
-                ActiveOrderItems.Clear();
-                ActiveOrderTotal = 0;
-                IsOrderSidebarVisible = false;
+                // Clear state cleanly including discount & notes
+                ResetActiveOrderState();
             }
             catch (Exception ex)
             {
@@ -876,17 +1522,24 @@ namespace DoubleShoter.ViewModels
         private void CalculateTotal()
         {
             double subtotal = ActiveOrderItems.Sum(item => item.Price);
-            ActiveOrderTotal = Math.Max(0, subtotal - ActiveOrderDiscount);
+            if (ActiveOrderItems.Count == 0 || subtotal <= 0)
+            {
+                ActiveOrderDiscount = 0;
+            }
+            else if (ActiveOrderDiscount > subtotal)
+            {
+                ActiveOrderDiscount = Math.Round(subtotal, 2);
+            }
+            ActiveOrderTotal = Math.Round(Math.Max(0, subtotal - ActiveOrderDiscount), 2);
             OnPropertyChanged(nameof(ActiveOrderSubtotal));
             OnPropertyChanged(nameof(IsDiscountApplied));
         }
 
-        private System.Threading.CancellationTokenSource? _saveOrderCts;
-
         private async System.Threading.Tasks.Task SaveActiveOrder()
         {
             if (ActiveOrder == null) return;
-            LastLocalCashierInteraction = DateTime.UtcNow;
+            var tableNumber = SelectedTable?.Number ?? 0;
+            RecordLocalInteraction(tableNumber);
 
             var items = ActiveOrderItems.Select(i => new OrderItem
             {
@@ -905,7 +1558,6 @@ namespace DoubleShoter.ViewModels
             var discount = ActiveOrderDiscount;
             var notes = ActiveOrderNotes;
             var tableId = SelectedTable?.Id ?? 0;
-            var tableNumber = SelectedTable?.Number ?? 0;
             var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
 
             // 1. Sync in-memory ActiveOrder properties immediately (0ms UI latency)
@@ -914,32 +1566,38 @@ namespace DoubleShoter.ViewModels
             ActiveOrder.Discount = discount;
             ActiveOrder.Notes = notes;
 
-            // 2. Direct fast SQLite write on background task immediately
-            _ = System.Threading.Tasks.Task.Run(() => DatabaseHelper.UpdateActiveOrderItems(orderId, items, total, discount, notes));
+            // 2. Await local SQLite write so rapid sequential actions & PayAndClose never race against stale writes
+            await System.Threading.Tasks.Task.Run(() => DatabaseHelper.UpdateActiveOrderItems(orderId, items, total, discount, notes));
 
-            // 3. Debounce Cloud sync to Waiters' phones (400ms) for ultra-smooth cashier speed
-            _saveOrderCts?.Cancel();
-            _saveOrderCts = new System.Threading.CancellationTokenSource();
-            var token = _saveOrderCts.Token;
-
-            _ = System.Threading.Tasks.Task.Run(async () =>
+            // 3. Debounce Cloud sync per table (400ms) so editing Table 1 then Table 2 never cancels Table 1's sync!
+            if (tableNumber > 0)
             {
-                try
-                {
-                    await System.Threading.Tasks.Task.Delay(400, token);
-                    if (token.IsCancellationRequested) return;
-
-                    if (tableNumber > 0)
+                var newCts = new System.Threading.CancellationTokenSource();
+                _saveOrderCtsByTable.AddOrUpdate(
+                    tableNumber,
+                    newCts,
+                    (_, oldCts) =>
                     {
+                        try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
+                        return newCts;
+                    });
+                var token = newCts.Token;
+
+                _ = System.Threading.Tasks.Task.Run(async () =>
+                {
+                    try
+                    {
+                        await System.Threading.Tasks.Task.Delay(400, token);
+                        if (token.IsCancellationRequested) return;
                         await DoubleShoter.Services.SupabaseSyncService.Instance.SyncOrderToCloudAsync(tableId, tableNumber, cashierUsername, items, total, discount, notes);
                     }
-                }
-                catch (OperationCanceledException) { }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Error in SaveActiveOrder Cloud sync: {ex.Message}");
-                }
-            });
+                    catch (OperationCanceledException) { }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Error in SaveActiveOrder Cloud sync: {ex.Message}");
+                    }
+                });
+            }
         }
 
         [RelayCommand]
@@ -961,6 +1619,10 @@ namespace DoubleShoter.ViewModels
                 {
                     ActiveOrderDiscount = dialog.DiscountAmount;
                     CalculateTotal();
+            OnPropertyChanged(nameof(CurrentOrderDisplayTitle));
+            OnPropertyChanged(nameof(CurrentOrderBadgeText));
+            OnPropertyChanged(nameof(CanTransferOrMerge));
+            OnPropertyChanged(nameof(IsTakeawayActive));
                     await SaveActiveOrder();
                     
                     var userId = _mainViewModel.CurrentUser?.Id ?? 1;
@@ -1018,6 +1680,8 @@ namespace DoubleShoter.ViewModels
                 var query = HistorySearchQuery.Trim();
                 var filtered = RecentOrders.Where(o => 
                     o.Id.ToString().Contains(query) || 
+                    o.TableNumber.ToString().Contains(query) ||
+                    o.DisplayTableNumber.ToString().Contains(query) ||
                     o.TableId.ToString().Contains(query)
                 );
                 FilteredRecentOrders = new ObservableCollection<Order>(filtered);
@@ -1043,7 +1707,7 @@ namespace DoubleShoter.ViewModels
                     Note = i.Note ?? string.Empty
                 }).ToList();
 
-                var printWin = new DoubleShoter.Views.PrintReceiptView(order.TableId, order.Id, "إعادة طباعة", posItems, order.Total, order.Notes ?? string.Empty);
+                var printWin = new DoubleShoter.Views.PrintReceiptView(order.DisplayTableNumber, order.Id, "إعادة طباعة", posItems, order.Total, order.Notes ?? string.Empty);
                 printWin.Discount = order.Discount; // pass discount
                 printWin.Owner = Application.Current.MainWindow;
                 printWin.ShowDialog();
@@ -1101,6 +1765,8 @@ namespace DoubleShoter.ViewModels
 
         private async System.Threading.Tasks.Task LoadSelectedDebtorDetails()
         {
+            int gen = System.Threading.Interlocked.Increment(ref _debtorLoadGeneration);
+
             if (SelectedDebtor == null)
             {
                 SelectedDebtorDebts = new ObservableCollection<Debt>();
@@ -1113,6 +1779,8 @@ namespace DoubleShoter.ViewModels
                 var debtorId = SelectedDebtor.Id;
                 var debts = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetDebtsByDebtor(debtorId));
                 var payments = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetPaymentsByDebtor(debtorId));
+
+                if (gen != System.Threading.Volatile.Read(ref _debtorLoadGeneration)) return;
 
                 SelectedDebtorDebts = new ObservableCollection<Debt>(debts);
                 SelectedDebtorPayments = new ObservableCollection<DebtPayment>(payments);
@@ -1386,9 +2054,18 @@ namespace DoubleShoter.ViewModels
         #endregion
     }
 
+    public partial class ModifierOption : ObservableObject
+    {
+        public string Name { get; set; } = string.Empty;
+
+        [ObservableProperty]
+        private bool _isSelected;
+    }
+
     public partial class POSOrderItem : ObservableObject
     {
         public int ProductId { get; set; }
+        public bool IsEditableItem => ProductId > 0;
         public string NameAr { get; set; } = string.Empty;
         public double BasePrice { get; set; }
 

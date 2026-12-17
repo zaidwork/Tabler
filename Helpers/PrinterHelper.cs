@@ -19,7 +19,7 @@ namespace DoubleShoter.Helpers
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         public class DOCINFOW
         {
-            [MarshalAs(UnmanagedType.LPWStr)] public string pDocName = "OMERTA Cafe Receipt";
+            [MarshalAs(UnmanagedType.LPWStr)] public string pDocName = "ROMA Cafe Receipt";
             [MarshalAs(UnmanagedType.LPWStr)] public string? pOutputFile = null;
             [MarshalAs(UnmanagedType.LPWStr)] public string pDataType = "RAW";
         }
@@ -67,11 +67,11 @@ namespace DoubleShoter.Helpers
                 System.Diagnostics.Debug.WriteLine($"Error querying PrinterSettings.InstalledPrinters: {ex.Message}");
             }
 
-            // 2. Query via WPF LocalPrintServer
+            // 2. Query via WPF LocalPrintServer (properly dispose PrintQueueCollection & each PrintQueue!)
             try
             {
                 using var printServer = new System.Printing.LocalPrintServer();
-                var queues = printServer.GetPrintQueues(new[]
+                using var queues = printServer.GetPrintQueues(new[]
                 {
                     System.Printing.EnumeratedPrintQueueTypes.Local,
                     System.Printing.EnumeratedPrintQueueTypes.Connections,
@@ -79,10 +79,13 @@ namespace DoubleShoter.Helpers
                 });
                 foreach (var queue in queues)
                 {
-                    if (!string.IsNullOrWhiteSpace(queue.FullName))
-                        printerSet.Add(queue.FullName.Trim());
-                    else if (!string.IsNullOrWhiteSpace(queue.Name))
-                        printerSet.Add(queue.Name.Trim());
+                    using (queue)
+                    {
+                        if (!string.IsNullOrWhiteSpace(queue.FullName))
+                            printerSet.Add(queue.FullName.Trim());
+                        else if (!string.IsNullOrWhiteSpace(queue.Name))
+                            printerSet.Add(queue.Name.Trim());
+                    }
                 }
             }
             catch (Exception ex)
@@ -133,8 +136,19 @@ namespace DoubleShoter.Helpers
                                 {
                                     try
                                     {
-                                        int dwWritten = 0;
-                                        bSuccess = WritePrinter(hPrinter, pUnmanagedBytes, bytes.Length, out dwWritten);
+                                        int totalWritten = 0;
+                                        bSuccess = true;
+                                        while (totalWritten < bytes.Length)
+                                        {
+                                            IntPtr slicePtr = IntPtr.Add(pUnmanagedBytes, totalWritten);
+                                            int remaining = bytes.Length - totalWritten;
+                                            if (!WritePrinter(hPrinter, slicePtr, remaining, out int dwWritten) || dwWritten <= 0)
+                                            {
+                                                bSuccess = false;
+                                                break;
+                                            }
+                                            totalWritten += dwWritten;
+                                        }
                                     }
                                     finally
                                     {
@@ -203,13 +217,13 @@ namespace DoubleShoter.Helpers
         /// <summary>
         /// Prints visual element via WPF PrintQueue with full Arabic formatting.
         /// </summary>
-        public static bool PrintViaWpfQueue(FrameworkElement element, string printerName, string docTitle = "OMERTA Cafe Receipt")
+        public static bool PrintViaWpfQueue(FrameworkElement element, string printerName, string docTitle = "ROMA Cafe Receipt")
         {
             try
             {
                 PrintDialog printDialog = new PrintDialog();
                 using var printServer = new System.Printing.LocalPrintServer();
-                var queue = printServer.GetPrintQueue(printerName.Trim());
+                using var queue = printServer.GetPrintQueue(printerName.Trim());
                 if (queue == null) return false;
 
                 printDialog.PrintQueue = queue;
@@ -387,7 +401,7 @@ namespace DoubleShoter.Helpers
             }
 
             // Shop Name & Subtitle
-            string shopName = string.IsNullOrWhiteSpace(settings.ReceiptShopName) ? "OMERTA Cafe" : settings.ReceiptShopName;
+            string shopName = string.IsNullOrWhiteSpace(settings.ReceiptShopName) ? "ROMA Cafe" : settings.ReceiptShopName;
             var headerPanel = new StackPanel();
 
             headerPanel.Children.Add(new TextBlock
@@ -622,8 +636,10 @@ namespace DoubleShoter.Helpers
             // Separator line
             mainStack.Children.Add(CreateDivider(settings.ReceiptDividerStyle, dividerThickness));
 
-            // Totals Calculation
-            double finalTotal = total > 0 ? total : Math.Max(0, calculatedSubTotal - discount);
+            // Totals Calculation (handles 100%-discounted bills accurately!)
+            double finalTotal = (discount > 0.01)
+                ? Math.Max(0, Math.Round(calculatedSubTotal - discount, 2))
+                : (total > 0 ? total : Math.Max(0, calculatedSubTotal));
 
             if (discount > 0.01)
             {
@@ -778,6 +794,7 @@ namespace DoubleShoter.Helpers
 
         /// <summary>
         /// Prints directly to one or more printer names using ESC/POS direct printing.
+        /// Note: openCashDrawer defaults to false so Kitchen/Bar/Card/Debt/Test prints NEVER pop the cash drawer!
         /// </summary>
         public static bool PrintReceiptDirect(
             int tableNumber,
@@ -790,35 +807,52 @@ namespace DoubleShoter.Helpers
             string headerBadge = "",
             params string[] printerNames)
         {
+            return PrintReceiptDirectWithOptions(tableNumber, orderId, cashierOrWaiterName, items, total, discount, orderNotes, headerBadge, openCashDrawer: false, requireAllPrinters: false, printerNames);
+        }
+
+        public static bool PrintReceiptDirectWithOptions(
+            int tableNumber,
+            int orderId,
+            string cashierOrWaiterName,
+            IEnumerable<POSOrderItem> items,
+            double total,
+            double discount,
+            string orderNotes,
+            string headerBadge,
+            bool openCashDrawer,
+            bool requireAllPrinters,
+            params string[] printerNames)
+        {
             if (printerNames == null || printerNames.Length == 0) return false;
 
             try
             {
+                var targets = printerNames.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (targets.Count == 0) return false;
+
                 var visual = BuildReceiptVisual(tableNumber, orderId, cashierOrWaiterName, items, total, discount, orderNotes, headerBadge);
                 bool anySuccess = false;
+                bool allSuccess = true;
 
-                foreach (var printer in printerNames.Where(p => !string.IsNullOrWhiteSpace(p)).Distinct(StringComparer.OrdinalIgnoreCase))
+                foreach (var printer in targets)
                 {
                     try
                     {
-                        if (SettingsHelper.Current.UseDirectPrinting)
-                        {
-                            bool ok = PrintDirectEscPos(visual, printer);
-                            if (ok) anySuccess = true;
-                        }
-                        else
-                        {
-                            bool ok = PrintViaWpfQueue(visual, printer, $"OMERTA Cafe Table {tableNumber} Order #{orderId}");
-                            if (ok) anySuccess = true;
-                        }
+                        bool ok = SettingsHelper.Current.UseDirectPrinting
+                            ? PrintDirectEscPos(visual, printer, openCashDrawer)
+                            : PrintViaWpfQueue(visual, printer, $"ROMA Cafe Table {tableNumber} Order #{orderId}");
+
+                        if (ok) anySuccess = true;
+                        else allSuccess = false;
                     }
                     catch (Exception ex)
                     {
+                        allSuccess = false;
                         System.Diagnostics.Debug.WriteLine($"Error printing to '{printer}': {ex.Message}");
                     }
                 }
 
-                return anySuccess;
+                return requireAllPrinters ? allSuccess : anySuccess;
             }
             catch (Exception ex)
             {
@@ -827,7 +861,7 @@ namespace DoubleShoter.Helpers
             }
         }
 
-        public static bool PrintDirectEscPos(FrameworkElement element, string printerName)
+        public static bool PrintDirectEscPos(FrameworkElement element, string printerName, bool openCashDrawer = false)
         {
             if (string.IsNullOrWhiteSpace(printerName) || element == null) return false;
 
@@ -896,9 +930,9 @@ namespace DoubleShoter.Helpers
                 }
                 renderTarget.Render(visual);
 
-                // 3. Convert Bitmap to ESC/POS monochrome print commands with dynamic darkness threshold
+                // 3. Convert Bitmap to ESC/POS monochrome print commands with dynamic darkness threshold (band-chunked!)
                 int darkness = ResolveDarknessThreshold(SettingsHelper.Current.ReceiptPrintDarkness);
-                byte[] printBytes = ConvertBitmapToEscPos(renderTarget, darkness);
+                byte[] printBytes = ConvertBitmapToEscPos(renderTarget, darkness, openCashDrawer);
 
                 // 4. Send raw bytes to printer queue via Unicode WinSpool
                 bool rawSuccess = SendBytesToPrinter(printerName, printBytes);
@@ -914,7 +948,7 @@ namespace DoubleShoter.Helpers
             }
         }
 
-        public static byte[] ConvertBitmapToEscPos(BitmapSource bitmapSource, int darknessThreshold = 225)
+        public static byte[] ConvertBitmapToEscPos(BitmapSource bitmapSource, int darknessThreshold = 225, bool openCashDrawer = false)
         {
             int width = bitmapSource.PixelWidth;
             int height = bitmapSource.PixelHeight;
@@ -946,8 +980,6 @@ namespace DoubleShoter.Helpers
                         {
                             int pixelIndex = y * stride + px;
                             byte grayValue = pixels[pixelIndex];
-                            
-                            // Configurable darkness threshold (ensures pure, deep black text and lines on thermal heads)
                             if (grayValue < darknessThreshold)
                             {
                                 value |= (byte)(1 << (7 - bit));
@@ -966,18 +998,29 @@ namespace DoubleShoter.Helpers
             // 2. Align Center
             command.AddRange(new byte[] { 0x1B, 0x61, 0x01 });
             
-            // 3. Set line spacing to 0 to prevent gaps when printing image chunks
+            // 3. Set line spacing to 0 to prevent gaps between raster bands
             command.AddRange(new byte[] { 0x1B, 0x33, 0x00 });
             
-            // 4. GS v 0 Command (Raster Graphics)
+            // 4. GS v 0 Command (Band-chunked in 256px strips to prevent thermal printer RAM overflow on long bills)
+            const int bandHeight = 256;
             byte m = 0; // Normal density
             byte xL = (byte)(widthBytes % 256);
             byte xH = (byte)(widthBytes / 256);
-            byte yL = (byte)(height % 256);
-            byte yH = (byte)(height / 256);
-            
-            command.AddRange(new byte[] { 0x1D, 0x76, 0x30, m, xL, xH, yL, yH });
-            command.AddRange(imageData);
+
+            for (int yOffset = 0; yOffset < height; yOffset += bandHeight)
+            {
+                int currentBandHeight = Math.Min(bandHeight, height - yOffset);
+                byte yL = (byte)(currentBandHeight % 256);
+                byte yH = (byte)(currentBandHeight / 256);
+
+                command.AddRange(new byte[] { 0x1D, 0x76, 0x30, m, xL, xH, yL, yH });
+                int byteOffset = yOffset * widthBytes;
+                int bandBytes = currentBandHeight * widthBytes;
+                for (int i = 0; i < bandBytes; i++)
+                {
+                    command.Add(imageData[byteOffset + i]);
+                }
+            }
             
             // 5. Restore default line spacing
             command.AddRange(new byte[] { 0x1B, 0x32 });
@@ -985,8 +1028,11 @@ namespace DoubleShoter.Helpers
             // 6. Feed and cut paper (GS V 66 80)
             command.AddRange(new byte[] { 0x1D, 0x56, 0x42, 0x50 });
             
-            // 7. Kick-out cash drawer (ESC p 0 25 250)
-            command.AddRange(new byte[] { 0x1B, 0x70, 0x00, 0x19, 0xFA });
+            // 7. Kick-out cash drawer ONLY when explicitly requested (Cash payment)
+            if (openCashDrawer)
+            {
+                command.AddRange(new byte[] { 0x1B, 0x70, 0x00, 0x19, 0xFA });
+            }
             
             return command.ToArray();
         }
@@ -1003,7 +1049,7 @@ namespace DoubleShoter.Helpers
             
             // Double height & width for header
             command.AddRange(new byte[] { 0x1D, 0x21, 0x11 });
-            command.AddRange(System.Text.Encoding.UTF8.GetBytes("OMERTA Cafe\n"));
+            command.AddRange(System.Text.Encoding.UTF8.GetBytes("ROMA Cafe\n"));
             
             // Normal size
             command.AddRange(new byte[] { 0x1D, 0x21, 0x00 });

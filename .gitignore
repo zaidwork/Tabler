@@ -64,6 +64,10 @@ app_settings.json
 crash.log
 crash.old.log
 scratch/
+scratch_*.png
+ROMA_MENU_PHOTOS/
+*_backup_*.json
+roma_cafe_backup*.json
 [Tt]emp/
 [Tt]mp/
 

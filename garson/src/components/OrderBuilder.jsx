@@ -1,6 +1,7 @@
-import React, { useState, useMemo, useRef } from 'react';
-import { Search, Plus, Coffee, Sparkles, X, ChevronDown, Grid, Layers, Flame, SlidersHorizontal } from 'lucide-react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { Search, Plus, Coffee, Sparkles, X, Grid } from 'lucide-react';
 import { sounds } from '../lib/audio';
+import { resolveProductImageUrl } from '../lib/orderHelpers';
 
 // Helper to get category emoji for instant beautiful fallback
 function getCategoryEmoji(nameAr = '', categoryName = '') {
@@ -19,33 +20,17 @@ function getCategoryEmoji(nameAr = '', categoryName = '') {
   return '☕';
 }
 
-// Ultra-fast resilient product thumbnail with fallback
+// Ultra-fast resilient product thumbnail (supports bundled /images/*.jpg + remote URLs with instant emoji fallback)
 function ProductThumbnail({ imagePath, nameAr, categoryName }) {
+  const emoji = getCategoryEmoji(nameAr, categoryName);
+  const resolvedSrc = resolveProductImageUrl(imagePath);
   const [hasError, setHasError] = useState(false);
-  const [isLoaded, setIsLoaded] = useState(false);
 
-  const isValidUrl = useMemo(() => {
-    if (!imagePath || typeof imagePath !== 'string') return false;
-    const trimmed = imagePath.trim();
-    return trimmed.startsWith('http://') || trimmed.startsWith('https://') || trimmed.startsWith('data:');
-  }, [imagePath]);
+  useEffect(() => {
+    setHasError(false);
+  }, [resolvedSrc]);
 
-  const optimizedSrc = useMemo(() => {
-    if (!isValidUrl) return null;
-    if (imagePath.includes('images.unsplash.com')) {
-      try {
-        const qIdx = imagePath.indexOf('?');
-        const base = qIdx > 0 ? imagePath.substring(0, qIdx) : imagePath;
-        return `${base}?q=70&w=140&auto=format&fit=crop`;
-      } catch (e) {
-        return imagePath;
-      }
-    }
-    return imagePath;
-  }, [imagePath, isValidUrl]);
-
-  if (!isValidUrl || hasError || !optimizedSrc) {
-    const emoji = getCategoryEmoji(nameAr, categoryName);
+  if (!resolvedSrc || hasError) {
     return (
       <div className="w-full h-full flex items-center justify-center text-xl bg-[#251408] select-none">
         <span>{emoji}</span>
@@ -55,21 +40,15 @@ function ProductThumbnail({ imagePath, nameAr, categoryName }) {
 
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#251408] flex items-center justify-center">
-      {!isLoaded && (
-        <div className="absolute inset-0 bg-[#251408] animate-pulse flex items-center justify-center text-sm opacity-50">
-          ☕
-        </div>
-      )}
       <img
-        src={optimizedSrc}
+        src={resolvedSrc}
         alt={nameAr}
+        width="48"
+        height="48"
         loading="lazy"
         decoding="async"
-        onLoad={() => setIsLoaded(true)}
         onError={() => setHasError(true)}
-        className={`w-full h-full object-cover transition-all duration-300 group-hover:scale-110 ${
-          isLoaded ? 'opacity-100' : 'opacity-0'
-        }`}
+        className="w-full h-full object-cover transition-all duration-300 group-hover:scale-110"
       />
     </div>
   );
@@ -96,7 +75,9 @@ export default function OrderBuilder({
   outOfStockIds = [],
   onSelectProduct
 }) {
-  const [selectedCategoryId, setSelectedCategoryId] = useState(0); // 0 = All
+  const [selectedCategoryId, setSelectedCategoryId] = useState(() => {
+    return categories.length > 0 ? (categories[0].id ?? categories[0].Id ?? 1) : 1;
+  });
   const [search, setSearch] = useState('');
   const [showCategoryGrid, setShowCategoryGrid] = useState(false);
   const searchInputRef = useRef(null);
@@ -105,10 +86,17 @@ export default function OrderBuilder({
   const normCategories = useMemo(() => {
     return categories.map((c) => ({
       id: c.id ?? c.Id,
-      nameAr: c.nameAr || c.NameAr || '',
+      nameAr: c.nameAr || c.NameAr || c.name_ar || '',
       icon: c.icon || c.Icon || '☕'
     }));
   }, [categories]);
+
+  // Keep selectedCategoryId synced if categories load asynchronously
+  useEffect(() => {
+    if (selectedCategoryId !== 0 && normCategories.length > 0 && !normCategories.some((c) => c.id === selectedCategoryId)) {
+      setSelectedCategoryId(normCategories[0].id);
+    }
+  }, [normCategories, selectedCategoryId]);
 
   // 2. Normalize Products with Sizes and Modifiers
   const normProducts = useMemo(() => {
@@ -271,7 +259,7 @@ export default function OrderBuilder({
                   <span className="text-sm leading-none">{cat.icon || '☕'}</span>
                   <span>{cat.nameAr}</span>
                   {count > 0 && (
-                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                    <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                       isSelected ? 'bg-[#120A04]/20 text-[#120A04]' : 'bg-[#251408] text-[#DDB892]'
                     }`}>
                       {count}
@@ -392,8 +380,8 @@ export default function OrderBuilder({
                 </div>
 
                 {hasSizes && (
-                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-[#251408] border border-[#42250F] text-[#D4A373] shadow-xs">
-                    أحجام
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-lg bg-[#251408] border border-[#42250F] text-[#D4A373] shadow-sm">
+                    {prod.sizes.map(s => s.name || s.nameAr || s.Name || s.NameAr || '').filter(Boolean).join(' / ') || 'أحجام'}
                   </span>
                 )}
               </div>
@@ -406,7 +394,9 @@ export default function OrderBuilder({
 
                 <div className="flex items-center justify-between mt-1">
                   <span className="text-base font-black text-[#D4A373]">
-                    {Number(prod.price).toFixed(2)} ₪
+                    {hasSizes && prod.sizes.length > 0 
+                      ? `${Math.min(...prod.sizes.map(s => s.price ?? s.Price ?? prod.price))} ₪`
+                      : `${Number(prod.price).toFixed(2)} ₪`}
                   </span>
                   
                   <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-[#D4A373] to-[#8C6239] text-[#120A04] flex items-center justify-center shadow-md group-hover:scale-110 transition-all">
@@ -417,7 +407,7 @@ export default function OrderBuilder({
 
               {/* Out of stock overlay */}
               {isOut && (
-                <div className="absolute inset-0 bg-[#120A04]/85 backdrop-blur-xs rounded-3xl flex items-center justify-center">
+                <div className="absolute inset-0 bg-[#120A04]/85 backdrop-blur-sm rounded-3xl flex items-center justify-center">
                   <span className="text-xs font-black text-[#E07A5F] px-3 py-1 rounded-xl bg-red-950/60 border border-red-900">
                     غير متوفر اليوم
                   </span>

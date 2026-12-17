@@ -64,8 +64,9 @@
 
         <!-- Summary Cards Row -->
         <ScrollViewer Grid.Row="2" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,0,0,20">
-            <Grid MinWidth="900" Margin="0">
+            <Grid MinWidth="1050" Margin="0">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="*" />
@@ -156,8 +157,35 @@
                     </Grid>
                 </Border>
 
+                <!-- Debt Sales -->
+                <Border Grid.Column="3" Background="#8E1E2D" CornerRadius="12" Margin="10,0,10,0" Padding="18" ClipToBounds="True">
+                    <Grid>
+                        <Ellipse Width="110" Height="110" Fill="White" Opacity="0.05" Margin="-45,-45,0,0" HorizontalAlignment="Right" VerticalAlignment="Top"/>
+                        <Ellipse Width="70" Height="70" Fill="White" Opacity="0.03" Margin="0,0,-25,-25" HorizontalAlignment="Left" VerticalAlignment="Bottom"/>
+
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="مبيعات آجل / ديون (Debt)" FontSize="13" Foreground="White" Opacity="0.85"/>
+                                <TextBlock Text="{Binding DebtSales, StringFormat={}{0:F2} ₪}" FontSize="22" FontWeight="Black" Foreground="White" Margin="0,6,0,4"/>
+                                <StackPanel Orientation="Horizontal">
+                                    <materialDesign:PackIcon Kind="AccountClockOutline" Width="14" Height="14" Foreground="White" VerticalAlignment="Center" Margin="0,0,3,0"/>
+                                    <TextBlock Text="فواتير مسجلة على الذمم" FontSize="10" Foreground="White" Opacity="0.9" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <Grid Grid.Column="1" VerticalAlignment="Center" Margin="10,0,0,0">
+                                <Ellipse Width="46" Height="46" Fill="White" Opacity="0.15"/>
+                                <materialDesign:PackIcon Kind="BookAccount" Width="22" Height="22" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
+                        </Grid>
+                    </Grid>
+                </Border>
+
                 <!-- Orders Count -->
-                <Border Grid.Column="3" Background="{StaticResource CoffeeLightTanBrush}" CornerRadius="12" Margin="10,0,0,0" Padding="18" ClipToBounds="True">
+                <Border Grid.Column="4" Background="{StaticResource CoffeeLightTanBrush}" CornerRadius="12" Margin="10,0,0,0" Padding="18" ClipToBounds="True">
                     <Grid>
                         <!-- Background Circular Shapes -->
                         <Ellipse Width="110" Height="110" Fill="{StaticResource CoffeeDeepBrush}" Opacity="0.04" Margin="-45,-45,0,0" HorizontalAlignment="Right" VerticalAlignment="Top"/>

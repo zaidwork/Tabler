@@ -6,8 +6,16 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
-    <NoWarn>$(NoWarn);NU1701;NU1901;NU1902;NU1903;NU1904</NoWarn>
+    <NoWarn>$(NoWarn);NU1701</NoWarn>
     <ApplicationIcon>ICON.ico</ApplicationIcon>
+    <AssemblyTitle>ROMA Cafe POS</AssemblyTitle>
+    <Product>ROMA Cafe POS System</Product>
+    <Description>نظام إدارة مقهى روما - نقاط البيع والمخزون</Description>
+    <Company>ROMA Cafe</Company>
+    <Copyright>Copyright © 2026 ROMA Cafe</Copyright>
+    <Version>3.1.0</Version>
+    <AssemblyVersion>3.1.0.0</AssemblyVersion>
+    <FileVersion>3.1.0.0</FileVersion>
     <!-- GC & Startup Optimizations for Low-Spec Cashiers (Celeron J1900, 4GB RAM) -->
     <ServerGarbageCollection>false</ServerGarbageCollection>
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
@@ -15,12 +23,14 @@
     <TieredCompilationQuickJit>true</TieredCompilationQuickJit>
     <TieredCompilationQuickJitForLoops>true</TieredCompilationQuickJitForLoops>
     <PublishReadyToRun>true</PublishReadyToRun>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**;garson\**;scratch\**;PublishOutput\**;InstallerOutput\**</DefaultItemExcludes>
   </PropertyGroup>
 
   <ItemGroup>
     <Resource Include="ICON.ico" />
     <Resource Include="ICON.png" />
     <Resource Include="maine logo.png" />
+    <EmbeddedResource Include="roma_menu.json" />
   </ItemGroup>
 
   <ItemGroup>
@@ -34,6 +44,7 @@
     <PackageReference Include="iTextSharp" Version="5.5.13.5" />
     <PackageReference Include="MaterialDesignThemes" Version="5.3.2" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" />
+    <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4022.49" />
   </ItemGroup>
 

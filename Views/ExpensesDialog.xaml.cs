@@ -19,6 +19,7 @@ namespace DoubleShoter.Views
         private List<InventoryItem> _inventoryItems = new();
         private List<Expense> _allLoadedExpenses = new();
         private int _editingExpenseId = 0;
+        private bool _isPopulatingForm = false;
 
         public ExpensesDialog(int shiftId, User? currentUser = null)
         {
@@ -39,7 +40,7 @@ namespace DoubleShoter.Views
                 }
             }
 
-            _isAdmin = _currentUser?.Role == "Admin";
+            _isAdmin = MainViewModel.IsAdminRole(_currentUser?.Role);
 
             // Update user badge and active shift badge
             string roleAr = _isAdmin ? "مدير النظام" : "كاشير";
@@ -224,7 +225,7 @@ namespace DoubleShoter.Views
                 {
                     QuantityTextBox.IsEnabled = true;
                     QuantityLabel.Text = $"الكمية المضافة ({GetUnitAr(selectedItem.Unit)}):";
-                    if (string.IsNullOrWhiteSpace(DescriptionTextBox.Text) || DescriptionTextBox.Text.StartsWith("شراء "))
+                    if (!_isPopulatingForm && (string.IsNullOrWhiteSpace(DescriptionTextBox.Text) || DescriptionTextBox.Text.StartsWith("شراء ")))
                     {
                         DescriptionTextBox.Text = $"شراء {selectedItem.NameAr} للمستودع";
                     }
@@ -232,12 +233,15 @@ namespace DoubleShoter.Views
                 else
                 {
                     QuantityTextBox.IsEnabled = false;
-                    QuantityTextBox.Clear();
-                    QuantityLabel.Text = "الكمية المضافة:";
-                    if (DescriptionTextBox.Text.StartsWith("شراء "))
+                    if (!_isPopulatingForm)
                     {
-                        DescriptionTextBox.Text = string.Empty;
+                        QuantityTextBox.Clear();
+                        if (DescriptionTextBox.Text.StartsWith("شراء "))
+                        {
+                            DescriptionTextBox.Text = string.Empty;
+                        }
                     }
+                    QuantityLabel.Text = "الكمية المضافة:";
                 }
             }
         }
@@ -310,14 +314,8 @@ namespace DoubleShoter.Views
                         targetShiftId = active?.Id ?? 0;
                     }
 
-                    // 1. Add expense record
+                    // Add expense record & atomically update linked inventory stock inside DatabaseHelper.AddExpense
                     DatabaseHelper.AddExpense(targetShiftId, amount, desc, isInventoryLinked ? selectedItem?.Id : null, quantity);
-
-                    // 2. Update inventory stock if linked
-                    if (isInventoryLinked && selectedItem != null)
-                    {
-                        DatabaseHelper.AddInventoryStock(selectedItem.Id, quantity);
-                    }
 
                     DatabaseHelper.LogAction(userId, username, "تسجيل مصروف اليومية", $"تسجيل مصروف جديد بقيمة {amount:F2} ₪، الوصف: '{desc}'" + (isInventoryLinked ? $" (مرتبط بالمخزن: {selectedItem?.NameAr}، الكمية: {quantity})" : ""));
                     MessageBox.Show("تم تسجيل المصروف بنجاح! ✨", "نجاح العملية", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -336,26 +334,40 @@ namespace DoubleShoter.Views
         {
             if (sender is Button btn && btn.DataContext is Expense expense)
             {
-                _editingExpenseId = expense.Id;
-                AmountTextBox.Text = expense.Amount.ToString("F2");
-                DescriptionTextBox.Text = expense.Description;
-
-                if (expense.InventoryItemId.HasValue && expense.InventoryItemId.Value > 0)
+                if (!_isAdmin && (_shiftId <= 0 || expense.ShiftId != _shiftId))
                 {
-                    foreach (var item in InventoryComboBox.Items)
-                    {
-                        if (item is InventoryItem invItem && invItem.Id == expense.InventoryItemId.Value)
-                        {
-                            InventoryComboBox.SelectedItem = invItem;
-                            break;
-                        }
-                    }
-                    QuantityTextBox.Text = expense.Quantity.ToString("F1");
+                    MessageBox.Show("لا يمكن تعديل مصروف يخص وردية مغلقة إلا بصلاحيات الإدارة.", "حماية الورديات المغلقة", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
                 }
-                else
+
+                _isPopulatingForm = true;
+                try
                 {
-                    InventoryComboBox.SelectedIndex = 0;
-                    QuantityTextBox.Clear();
+                    _editingExpenseId = expense.Id;
+                    AmountTextBox.Text = expense.Amount.ToString("F2");
+                    DescriptionTextBox.Text = expense.Description;
+
+                    if (expense.InventoryItemId.HasValue && expense.InventoryItemId.Value > 0)
+                    {
+                        foreach (var item in InventoryComboBox.Items)
+                        {
+                            if (item is InventoryItem invItem && invItem.Id == expense.InventoryItemId.Value)
+                            {
+                                InventoryComboBox.SelectedItem = invItem;
+                                break;
+                            }
+                        }
+                        QuantityTextBox.Text = expense.Quantity.ToString("0.###");
+                    }
+                    else
+                    {
+                        InventoryComboBox.SelectedIndex = 0;
+                        QuantityTextBox.Clear();
+                    }
+                }
+                finally
+                {
+                    _isPopulatingForm = false;
                 }
 
                 FormTitle.Text = $"تعديل المصروف رقم #{expense.Id}:";
@@ -372,6 +384,11 @@ namespace DoubleShoter.Views
         {
             if (sender is Button btn && btn.DataContext is Expense expense)
             {
+                if (!_isAdmin && (_shiftId <= 0 || expense.ShiftId != _shiftId))
+                {
+                    MessageBox.Show("لا يمكن حذف مصروف يخص وردية مغلقة إلا بصلاحيات الإدارة.", "حماية الورديات المغلقة", MessageBoxButton.OK, MessageBoxImage.Warning);
+                    return;
+                }
                 var result = MessageBox.Show(
                     $"هل أنت متأكد من حذف هذا المصروف؟\n\nالبيان: {expense.Description}\nالمبلغ: {expense.Amount:F2} ₪\nالمسؤول: {expense.CashierName}",
                     "تأكيد حذف المصروف",
@@ -414,11 +431,19 @@ namespace DoubleShoter.Views
 
         private void ResetForm()
         {
-            _editingExpenseId = 0;
-            AmountTextBox.Clear();
-            DescriptionTextBox.Clear();
-            QuantityTextBox.Clear();
-            InventoryComboBox.SelectedIndex = 0;
+            _isPopulatingForm = true;
+            try
+            {
+                _editingExpenseId = 0;
+                AmountTextBox.Clear();
+                DescriptionTextBox.Clear();
+                QuantityTextBox.Clear();
+                InventoryComboBox.SelectedIndex = 0;
+            }
+            finally
+            {
+                _isPopulatingForm = false;
+            }
 
             FormTitle.Text = "تسجيل مصروف جديد:";
             FormIcon.Kind = MaterialDesignThemes.Wpf.PackIconKind.PlusCircle;

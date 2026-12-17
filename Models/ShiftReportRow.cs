@@ -23,9 +23,15 @@ namespace DoubleShoter.Models
         public double StoredExpectedCash { get; set; }
         public double StoredShortageOverage { get; set; }
 
-        public double ExpectedEndingCash => Status == "Closed" ? StoredExpectedCash : (StartingCash + CashSales + DebtCashPayments - TotalExpenses);
-        
-        public double? Discrepancy => Status == "Closed" ? StoredShortageOverage : (EndingCash.HasValue ? EndingCash.Value - ExpectedEndingCash : (double?)null);
+        public double ComputedExpectedCash => Math.Round(StartingCash + CashSales + DebtCashPayments - TotalExpenses, 2);
+
+        public double ExpectedEndingCash => (Status == "Closed" && EndingCash.HasValue && Math.Abs(StoredExpectedCash) > 0.001)
+            ? StoredExpectedCash
+            : ComputedExpectedCash;
+
+        public double? Discrepancy => EndingCash.HasValue
+            ? Math.Round(EndingCash.Value - ExpectedEndingCash, 2)
+            : (double?)null;
 
         public bool IsDiscrepancyNegative => Discrepancy.HasValue && Discrepancy.Value < -0.01;
         public bool IsDiscrepancyPositive => Discrepancy.HasValue && Discrepancy.Value > 0.01;
@@ -37,7 +43,8 @@ namespace DoubleShoter.Models
             {
                 var end = EndTime ?? DateTime.Now;
                 var duration = end - StartTime;
-                
+                if (duration < TimeSpan.Zero) duration = TimeSpan.Zero;
+
                 string result = "";
                 int hours = (int)duration.TotalHours;
                 if (hours > 0)
@@ -49,8 +56,16 @@ namespace DoubleShoter.Models
             }
         }
 
-        public string DurationSimple => (EndTime != null) ? 
-            $"{(int)(EndTime.Value - StartTime).TotalHours:D2}:{ (EndTime.Value - StartTime).Minutes:D2}:{ (EndTime.Value - StartTime).Seconds:D2}" :
-            $"{(int)(DateTime.Now - StartTime).TotalHours:D2}:{ (DateTime.Now - StartTime).Minutes:D2}:{ (DateTime.Now - StartTime).Seconds:D2} (نشطة)";
+        public string DurationSimple
+        {
+            get
+            {
+                var end = EndTime ?? DateTime.Now;
+                var duration = end - StartTime;
+                if (duration < TimeSpan.Zero) duration = TimeSpan.Zero;
+                string formatted = $"{(int)duration.TotalHours:D2}:{duration.Minutes:D2}:{duration.Seconds:D2}";
+                return EndTime != null ? formatted : $"{formatted} (نشطة)";
+            }
+        }
     }
 }

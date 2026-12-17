@@ -1,18 +1,36 @@
-import React, { useState } from 'react';
-import { Search, Clock, Utensils, CheckCircle2, AlertCircle } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Search, Clock, Utensils, CheckCircle2, LayoutGrid, ArrowUpRight, ArrowDownRight, Sun } from 'lucide-react';
 import { sounds } from '../lib/audio';
 
 export default function TablesView({ tables, activeOrders, onSelectTable }) {
   const [search, setSearch] = useState('');
+  const [selectedZone, setSelectedZone] = useState('all');
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Filter tables by number
-  const filteredTables = tables.filter(t => 
-    search === '' || t.number.toString().includes(search.trim())
-  );
+  // Tick every 60s so occupied duration badges stay live
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 60000);
+    return () => clearInterval(id);
+  }, []);
+
+  // Zone counts
+  const upperCount = tables.filter(t => t.number >= 1 && t.number <= 20).length;
+  const lowerCount = tables.filter(t => t.number >= 21 && t.number <= 25).length;
+  const outdoorCount = tables.filter(t => t.number >= 26).length;
+
+  // Filter tables by search and zone
+  const filteredTables = tables.filter(t => {
+    const matchesSearch = search === '' || t.number.toString().includes(search.trim());
+    if (!matchesSearch) return false;
+    if (selectedZone === 'upper') return t.number >= 1 && t.number <= 20;
+    if (selectedZone === 'lower') return t.number >= 21 && t.number <= 25;
+    if (selectedZone === 'outdoor') return t.number >= 26;
+    return true;
+  });
 
   const getTableOrder = (table) => {
     if (table.status !== 'Occupied') return null;
-    return activeOrders?.find(o => (o.table_id === table.id || o.table_number === table.number) && o.status === 'Active');
+    return activeOrders?.find(o => o.table_number === table.number && o.status === 'Active');
   };
 
   const occupiedCount = tables.filter(t => t.status === 'Occupied').length;
@@ -20,8 +38,36 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
 
   const getElapsedMinutes = (occupiedSince) => {
     if (!occupiedSince) return null;
-    const diff = Math.floor((new Date() - new Date(occupiedSince)) / 60000);
-    return diff >= 0 ? diff : 0;
+    const diff = Math.floor((nowMs - new Date(occupiedSince).getTime()) / 60000);
+    return Number.isFinite(diff) && diff >= 0 ? diff : 0;
+  };
+
+  const getZoneInfo = (tableNumber) => {
+    if (tableNumber <= 20) {
+      return {
+        name: 'علوي',
+        fullName: 'الطابق العلوي',
+        icon: ArrowUpRight,
+        colorClass: 'text-amber-400',
+        badgeBg: 'bg-amber-400/10 border-amber-400/20'
+      };
+    } else if (tableNumber <= 25) {
+      return {
+        name: 'سفلي',
+        fullName: 'الطابق السفلي',
+        icon: ArrowDownRight,
+        colorClass: 'text-cyan-400',
+        badgeBg: 'bg-cyan-400/10 border-cyan-400/20'
+      };
+    } else {
+      return {
+        name: 'برا',
+        fullName: 'الجلسات الخارجية',
+        icon: Sun,
+        colorClass: 'text-emerald-400',
+        badgeBg: 'bg-emerald-400/10 border-emerald-400/20'
+      };
+    }
   };
 
   return (
@@ -44,7 +90,7 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
       </div>
 
       {/* Search Input */}
-      <div className="relative mb-4">
+      <div className="relative mb-3">
         <input
           type="text"
           inputMode="numeric"
@@ -56,7 +102,74 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
         <Search className="w-4 h-4 text-[#DDB892] absolute right-3.5 top-3.5" />
       </div>
 
-      {/* Tables Grid (3 columns on mobile, 4 on tablet/desktop) */}
+      {/* Zone Filter Tabs (Vector Icons) */}
+      <div className="flex items-center gap-2 mb-4 overflow-x-auto pb-1 scrollbar-none">
+        {/* All */}
+        <button
+          onClick={() => {
+            sounds.playTap();
+            setSelectedZone('all');
+          }}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
+            selectedZone === 'all'
+              ? 'bg-[#C5A059] text-[#1B0F06] border-[#C5A059] shadow-md shadow-[#C5A059]/20'
+              : 'bg-[#1B0F06] text-[#DDB892] border-[#361E0D] hover:border-[#D4A373]/50'
+          }`}
+        >
+          <LayoutGrid className="w-3.5 h-3.5" />
+          <span>الكل ({tables.length})</span>
+        </button>
+
+        {/* Upper Floor */}
+        <button
+          onClick={() => {
+            sounds.playTap();
+            setSelectedZone('upper');
+          }}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
+            selectedZone === 'upper'
+              ? 'bg-[#C5A059] text-[#1B0F06] border-[#C5A059] shadow-md shadow-[#C5A059]/20'
+              : 'bg-[#1B0F06] text-[#DDB892] border-[#361E0D] hover:border-[#D4A373]/50'
+          }`}
+        >
+          <ArrowUpRight className="w-3.5 h-3.5" />
+          <span>الطابق العلوي ({upperCount})</span>
+        </button>
+
+        {/* Lower Floor */}
+        <button
+          onClick={() => {
+            sounds.playTap();
+            setSelectedZone('lower');
+          }}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
+            selectedZone === 'lower'
+              ? 'bg-[#C5A059] text-[#1B0F06] border-[#C5A059] shadow-md shadow-[#C5A059]/20'
+              : 'bg-[#1B0F06] text-[#DDB892] border-[#361E0D] hover:border-[#D4A373]/50'
+          }`}
+        >
+          <ArrowDownRight className="w-3.5 h-3.5" />
+          <span>الطابق السفلي ({lowerCount})</span>
+        </button>
+
+        {/* Outdoor */}
+        <button
+          onClick={() => {
+            sounds.playTap();
+            setSelectedZone('outdoor');
+          }}
+          className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
+            selectedZone === 'outdoor'
+              ? 'bg-[#C5A059] text-[#1B0F06] border-[#C5A059] shadow-md shadow-[#C5A059]/20'
+              : 'bg-[#1B0F06] text-[#DDB892] border-[#361E0D] hover:border-[#D4A373]/50'
+          }`}
+        >
+          <Sun className="w-3.5 h-3.5" />
+          <span>برا ({outdoorCount})</span>
+        </button>
+      </div>
+
+      {/* Tables Grid */}
       <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
         {filteredTables.map((table) => {
           const isOccupied = table.status === 'Occupied';
@@ -65,6 +178,8 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
           const itemCount = orderItems.reduce((sum, item) => sum + (Number(item.quantity) || 1), 0);
           const totalAmount = order?.total_amount || 0;
           const elapsed = getElapsedMinutes(table.occupied_since);
+          const zone = getZoneInfo(table.number);
+          const ZoneIcon = zone.icon;
 
           return (
             <button
@@ -73,7 +188,7 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
                 sounds.playTap();
                 onSelectTable(table);
               }}
-              className={`relative rounded-2xl p-4 border transition-all text-right touch-active flex flex-col justify-between min-h-[130px] ${
+              className={`relative rounded-2xl p-4 border transition-all text-right touch-active flex flex-col justify-between min-h-[135px] ${
                 isOccupied
                   ? 'bg-gradient-to-br from-[#2A1408] to-[#1B0F06] border-[#E07A5F]/60 pulsing-table shadow-lg'
                   : 'bg-[#1B0F06] border-[#361E0D] hover:border-[#D4A373]/50'
@@ -81,9 +196,16 @@ export default function TablesView({ tables, activeOrders, onSelectTable }) {
             >
               {/* Header: Table Number & Status Pill */}
               <div className="flex items-center justify-between w-full">
-                <span className="text-xl font-black text-[#F5EBE0]">
-                  طاولة {table.number}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-xl font-black text-[#F5EBE0]">
+                    طاولة {table.number}
+                  </span>
+                  {/* Zone Badge with Vector Icon */}
+                  <span className={`inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md border ${zone.badgeBg} ${zone.colorClass}`}>
+                    <ZoneIcon className="w-3 h-3" />
+                    <span>{zone.name}</span>
+                  </span>
+                </div>
                 <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                   isOccupied ? 'bg-[#E07A5F]/20 text-[#E07A5F]' : 'bg-emerald-500/20 text-emerald-400'
                 }`}>

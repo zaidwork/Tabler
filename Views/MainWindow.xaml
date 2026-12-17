@@ -10,7 +10,7 @@
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
         mc:Ignorable="d"
-        Title="OMERTA Cafe - نظام إدارة المقهى" 
+        Title="ROMA Cafe - نظام إدارة المقهى" 
         Icon="/maine logo.png"
         Height="768" Width="1024"
         WindowState="Maximized"
@@ -90,11 +90,58 @@
                 <!-- Title and Logo -->
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="15,0">
                     <Image Source="/maine logo.png" Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,10,0" RenderOptions.BitmapScalingMode="HighQuality"/>
-                    <TextBlock Text="OMERTA Cafe - نظام إدارة المقهى" 
+                    <TextBlock Text="ROMA Cafe - نظام إدارة المقهى" 
                                FontSize="14" 
                                FontWeight="Bold" 
                                Foreground="{StaticResource CoffeeLightTextBrush}"
                                VerticalAlignment="Center"/>
+
+                    <!-- Live Cloud Sync Indicator Pill -->
+                    <Border CornerRadius="10" Padding="8,3" Margin="14,0,0,0" VerticalAlignment="Center"
+                            ToolTip="{Binding CloudConnectionTooltip}">
+                        <Border.Style>
+                            <Style TargetType="Border">
+                                <Setter Property="Background" Value="#2A1408"/>
+                                <Setter Property="BorderThickness" Value="1"/>
+                                <Setter Property="BorderBrush" Value="#4A260E"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                        <Setter Property="Background" Value="#0F2B1D"/>
+                                        <Setter Property="BorderBrush" Value="#10B981"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Border.Style>
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <!-- Glowing Status Dot -->
+                            <Ellipse Width="8" Height="8" Margin="0,0,6,0" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="#F59E0B"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                                <Setter Property="Fill" Value="#10B981"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock FontSize="10.5" FontWeight="Bold" VerticalAlignment="Center">
+                                <TextBlock.Style>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="#FBBF24"/>
+                                        <Setter Property="Text" Value="محلي (غير متصل بالسحابة)"/>
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                                <Setter Property="Foreground" Value="#6EE7B7"/>
+                                                <Setter Property="Text" Value="السحابة متصلة لحظياً"/>
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </TextBlock.Style>
+                            </TextBlock>
+                        </StackPanel>
+                    </Border>
                 </StackPanel>
 
                 <!-- Window Control Buttons -->
@@ -141,7 +188,7 @@
         </Border>
 
         <!-- Sidebar Panel -->
-        <Border Grid.Row="1" Grid.Column="0" Width="210" Background="#E61B0F06" BorderThickness="1,0,1,0" BorderBrush="#1CFFFFFF" CornerRadius="0">
+        <Border Grid.Row="1" Grid.Column="0" Width="210" Background="#E624070D" BorderThickness="1,0,1,0" BorderBrush="#1CFFFFFF" CornerRadius="0">
             <Border.Style>
                 <Style TargetType="Border">
                     <Setter Property="Visibility" Value="Visible"/>
@@ -162,8 +209,8 @@
 
                 <!-- Header (Logo + User Info) -->
                 <StackPanel Grid.Row="0" HorizontalAlignment="Center" Margin="0,0,0,15">
-                    <!-- User profile avatar/logo (Animated Coffee vector cup) -->
-                    <local:CoffeeIllustration Width="80" Height="80" Margin="0,-15,0,5" />
+                    <!-- User profile avatar/logo (ROMA Cafe circular emblem) -->
+                    <local:CoffeeIllustration Width="76" Height="76" Margin="0,6,0,10" />
                     <TextBlock Text="{Binding SmartGreeting}" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeLightTextBrush}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" MaxWidth="190"/>
                     <TextBlock Text="{Binding CurrentUser.Role}" FontSize="11" Foreground="{StaticResource CoffeeLatteBrush}" HorizontalAlignment="Center" Margin="0,2,0,0"/>
 
@@ -371,8 +418,8 @@
                             Cursor="Hand">
                         <Button.Style>
                             <Style TargetType="Button">
-                                <Setter Property="Background" Value="#223F2305"/>
-                                <Setter Property="BorderBrush" Value="#40D4A373"/>
+                                <Setter Property="Background" Value="#223B0B14"/>
+                                <Setter Property="BorderBrush" Value="#40C9937E"/>
                                 <Setter Property="BorderThickness" Value="1"/>
                                 <Setter Property="Visibility" Value="Collapsed"/>
                                 <Setter Property="Template">
@@ -389,11 +436,11 @@
                                             </Border>
                                             <ControlTemplate.Triggers>
                                                 <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="btnBorder" Property="Background" Value="#388C6239"/>
-                                                    <Setter TargetName="btnBorder" Property="BorderBrush" Value="#80D4A373"/>
+                                                    <Setter TargetName="btnBorder" Property="Background" Value="#38722F37"/>
+                                                    <Setter TargetName="btnBorder" Property="BorderBrush" Value="#80C9937E"/>
                                                 </Trigger>
                                                 <Trigger Property="IsPressed" Value="True">
-                                                    <Setter TargetName="btnBorder" Property="Background" Value="#503F2305"/>
+                                                    <Setter TargetName="btnBorder" Property="Background" Value="#503B0B14"/>
                                                 </Trigger>
                                             </ControlTemplate.Triggers>
                                         </ControlTemplate>
@@ -412,14 +459,14 @@
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
                             <!-- Locked Circle Icon -->
-                            <Border Grid.Column="0" Width="34" Height="34" CornerRadius="17" Background="#288C6239" BorderBrush="#50D4A373" BorderThickness="1.2" Margin="0,0,10,0" VerticalAlignment="Center">
-                                <materialDesign:PackIcon Kind="Lock" Width="18" Height="18" Foreground="#E3D5CA" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            <Border Grid.Column="0" Width="34" Height="34" CornerRadius="17" Background="#28722F37" BorderBrush="#50C9937E" BorderThickness="1.2" Margin="0,0,10,0" VerticalAlignment="Center">
+                                <materialDesign:PackIcon Kind="Lock" Width="18" Height="18" Foreground="#E5D8CC" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Border>
                             
                             <!-- Status & Action text -->
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                <TextBlock Text="افتتاح وردية جديدة" Foreground="#F5EBE0" FontSize="13" FontWeight="Bold"/>
-                                <TextBlock Text="الصندوق مغلق حالياً" Foreground="#D4A373" FontSize="10" Margin="0,1,0,0"/>
+                                <TextBlock Text="افتتاح وردية جديدة" Foreground="#FAF7F2" FontSize="13" FontWeight="Bold"/>
+                                <TextBlock Text="الصندوق مغلق حالياً" Foreground="#C9937E" FontSize="10" Margin="0,1,0,0"/>
                             </StackPanel>
                         </Grid>
                     </Button>
@@ -457,7 +504,7 @@
             </ContentControl>
 
             <!-- YouTube Lite Panel (Primary WebView2 Player) -->
-            <Border Background="#1B0F06" BorderThickness="1,0,0,0" BorderBrush="#1CFFFFFF" Width="360" HorizontalAlignment="Right">
+            <Border Background="#24070D" BorderThickness="1,0,0,0" BorderBrush="#1CFFFFFF" Width="360" HorizontalAlignment="Right">
             <Border.Style>
                 <Style TargetType="Border">
                     <Setter Property="IsHitTestVisible" Value="True"/>
@@ -557,7 +604,7 @@
                         <wv2:WebView2 x:Name="YoutubePreviewWebView"/>
 
                         <!-- Error card (shown when WebView2 is not installed) -->
-                        <Border x:Name="WebViewErrorCard" Background="#EE1B0F06"
+                        <Border x:Name="WebViewErrorCard" Background="#EE24070D"
                                 Visibility="Collapsed" Padding="20">
                             <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                                 <materialDesign:PackIcon Kind="AlertCircleOutline" Width="48" Height="48"

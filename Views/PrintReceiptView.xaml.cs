@@ -177,7 +177,7 @@ namespace DoubleShoter.Views
         public bool CanPrint => PrintedItems.Count > 0;
 
         // Settings-driven properties
-        public string ReceiptShopName => string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptShopName) ? "OMERTA Cafe" : SettingsHelper.Current.ReceiptShopName;
+        public string ReceiptShopName => string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptShopName) ? "ROMA Cafe" : SettingsHelper.Current.ReceiptShopName;
         public string ReceiptSubtitle => SettingsHelper.Current.ReceiptSubtitle;
         public string ReceiptPhone => SettingsHelper.Current.ReceiptPhone;
         public Visibility HasPhoneVisibility => string.IsNullOrWhiteSpace(ReceiptPhone) ? Visibility.Collapsed : Visibility.Visible;
@@ -289,8 +289,12 @@ namespace DoubleShoter.Views
             RecalculateReceipt();
         }
 
+        private bool _suppressRecalculate = false;
+
         public void RecalculateReceipt()
         {
+            if (_suppressRecalculate) return;
+
             PrintedItems.Clear();
             double sub = 0;
             int count = 0;
@@ -307,15 +311,16 @@ namespace DoubleShoter.Views
 
             SubTotal = sub;
 
-            // Calculate proportional discount if original order had a discount
+            // Calculate proportional discount (works even for 100% discounted orders where OriginalOrderTotal == 0)
             double calculatedDiscount = 0;
-            if (OriginalOrderTotal > 0 && OriginalDiscount > 0)
+            double originalGross = OriginalOrderTotal + OriginalDiscount;
+            if (originalGross > 0 && OriginalDiscount > 0)
             {
-                double ratio = sub / (OriginalOrderTotal + OriginalDiscount);
+                double ratio = Math.Min(1.0, sub / originalGross);
                 calculatedDiscount = Math.Round(OriginalDiscount * ratio, 2);
             }
             _discount = calculatedDiscount;
-            Total = Math.Max(0, SubTotal - _discount);
+            Total = Math.Max(0, Math.Round(SubTotal - _discount, 2));
 
             SelectionSummaryText = $"تم تحديد ({count} من {SelectionItems.Count}) صنف | المجموع: {Total:F2} ₪";
 
@@ -371,19 +376,35 @@ namespace DoubleShoter.Views
 
         private void SelectAll_Click(object sender, RoutedEventArgs e)
         {
-            foreach (var item in SelectionItems)
+            _suppressRecalculate = true;
+            try
             {
-                item.SelectedQuantity = item.MaxQuantity;
-                item.IsSelected = true;
+                foreach (var item in SelectionItems)
+                {
+                    item.SelectedQuantity = item.MaxQuantity;
+                    item.IsSelected = true;
+                }
+            }
+            finally
+            {
+                _suppressRecalculate = false;
             }
             RecalculateReceipt();
         }
 
         private void DeselectAll_Click(object sender, RoutedEventArgs e)
         {
-            foreach (var item in SelectionItems)
+            _suppressRecalculate = true;
+            try
             {
-                item.IsSelected = false;
+                foreach (var item in SelectionItems)
+                {
+                    item.IsSelected = false;
+                }
+            }
+            finally
+            {
+                _suppressRecalculate = false;
             }
             RecalculateReceipt();
         }
@@ -412,7 +433,7 @@ namespace DoubleShoter.Views
             {
                 var visual = BuildCurrentReceiptVisual();
                 string qName = printDialog.PrintQueue?.FullName ?? SelectedPrinterName;
-                return PrinterHelper.PrintViaWpfQueue(visual, qName, $"OMERTA Cafe Table {TableNumber} Order #{OrderId}");
+                return PrinterHelper.PrintViaWpfQueue(visual, qName, $"ROMA Cafe Table {TableNumber} Order #{OrderId}");
             }
             catch (Exception ex)
             {
@@ -477,12 +498,12 @@ namespace DoubleShoter.Views
                 }
                 else if (TargetMode == "Kitchen")
                 {
-                    string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.KitchenPrinterName) ? SettingsHelper.Current.KitchenPrinterName : SelectedPrinterName;
+                    string p = !string.IsNullOrWhiteSpace(SelectedPrinterName) ? SelectedPrinterName : SettingsHelper.Current.KitchenPrinterName;
                     if (!string.IsNullOrWhiteSpace(p)) targetPrinters.Add(p);
                 }
                 else if (TargetMode == "Bar")
                 {
-                    string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.BarPrinterName) ? SettingsHelper.Current.BarPrinterName : SelectedPrinterName;
+                    string p = !string.IsNullOrWhiteSpace(SelectedPrinterName) ? SelectedPrinterName : SettingsHelper.Current.BarPrinterName;
                     if (!string.IsNullOrWhiteSpace(p)) targetPrinters.Add(p);
                 }
                 else // Cashier or custom
@@ -504,7 +525,7 @@ namespace DoubleShoter.Views
                 {
                     if (SettingsHelper.Current.UseDirectPrinting)
                     {
-                        bool printed = PrinterHelper.PrintDirectEscPos(visualToPrint, printer);
+                        bool printed = PrinterHelper.PrintDirectEscPos(visualToPrint, printer, openCashDrawer: false);
                         if (printed) anyPrinted = true;
                     }
                     else
@@ -513,12 +534,14 @@ namespace DoubleShoter.Views
                         {
                             PrintDialog printDialog = new PrintDialog();
                             using var printServer = new System.Printing.LocalPrintServer();
-                            var queue = printServer.GetPrintQueue(printer);
+                            using var queue = printServer.GetPrintQueue(printer);
                             if (queue != null)
                             {
                                 printDialog.PrintQueue = queue;
-                                PrintWithDialog(printDialog);
-                                anyPrinted = true;
+                                if (PrintWithDialog(printDialog))
+                                {
+                                    anyPrinted = true;
+                                }
                             }
                         }
                         catch (Exception ex)

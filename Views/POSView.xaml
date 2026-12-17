@@ -43,20 +43,9 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Grid.Column="0" Text="{Binding SelectedTable.Number, StringFormat={}الطلب الحالي - طاولة {0}}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
+                            <TextBlock Grid.Column="0" Text="{Binding CurrentOrderDisplayTitle}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center" HorizontalAlignment="Right"/>
                             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="10,0,0,0">
-                                <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}" VerticalAlignment="Center">
-                                    <TextBlock.Style>
-                                        <Style TargetType="TextBlock">
-                                            <Setter Property="Text" Value="مشغولة (تعديل)"/>
-                                            <Style.Triggers>
-                                                <DataTrigger Binding="{Binding SelectedTable.Status}" Value="Free">
-                                                    <Setter Property="Text" Value="طاولة فارغة"/>
-                                                </DataTrigger>
-                                            </Style.Triggers>
-                                        </Style>
-                                    </TextBlock.Style>
-                                </TextBlock>
+                                <TextBlock Text="{Binding CurrentOrderBadgeText}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}" VerticalAlignment="Center"/>
                                 <Button Height="28" Padding="8,0" Background="{StaticResource AlertBrush}" Foreground="White" Cursor="Hand" VerticalAlignment="Center" Margin="8,0"
                                         Command="{Binding DataContext.CancelActiveOrderCommand, RelativeSource={RelativeSource AncestorType=UserControl}}">
                                     <Button.Style>
@@ -135,6 +124,7 @@
                                                     Command="{Binding DataContext.RemoveItemCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}" ToolTip="حذف الصنف">
                                                 <Button.Style>
                                                     <Style TargetType="Button" BasedOn="{x:Null}">
+                                                        <Setter Property="Visibility" Value="Visible"/>
                                                         <Setter Property="Background" Value="Transparent"/>
                                                         <Setter Property="BorderThickness" Value="0"/>
                                                         <Setter Property="Foreground" Value="{StaticResource AlertBrush}"/>
@@ -160,6 +150,11 @@
                                                                 </ControlTemplate>
                                                             </Setter.Value>
                                                         </Setter>
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsEditableItem}" Value="False">
+                                                                <Setter Property="Visibility" Value="Collapsed"/>
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
                                                     </Style>
                                                 </Button.Style>
                                             </Button>
@@ -350,40 +345,76 @@
                             <RowDefinition Height="Auto"/> <!-- Primary Checkout Row -->
                         </Grid.RowDefinitions>
                         
-                        <!-- Row 0: Secondary Actions Grid (Split Bill, Print Bill, Apply Discount) -->
-                        <Grid Grid.Row="0" Margin="0,0,0,8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            
-                            <!-- Split Bill Button -->
-                            <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeLatteBrush}" Height="45" Margin="0,0,4,0"
-                                    Command="{Binding OpenSplitBillDialogCommand}" ToolTip="تقسيم الفاتورة">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="🧾" Margin="0,0,4,0" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                    <TextBlock Text="تقسيم" Foreground="White" FontSize="13" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
+                        <!-- Row 0: Secondary Actions Grid (Table Management & Operations) -->
+                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                            </Grid.RowDefinitions>
 
-                            <!-- Print Bill Button -->
-                            <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="#FF3A86C8" Height="45" Margin="4,0,4,0"
-                                    Command="{Binding PrintInvoiceCommand}" ToolTip="طباعة الفاتورة المؤقتة">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="🖨️" Margin="0,0,4,0" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                    <TextBlock Text="طباعة" Foreground="White" FontSize="13" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
+                            <!-- Sub-row 0: Table Management Operations (Transfer, Merge, Split) -->
+                            <Grid Grid.Row="0" Margin="0,0,0,4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
 
-                            <!-- Discount Button -->
-                            <Button Grid.Column="2" Style="{StaticResource TouchButtonStyle}" Background="#FFE09F3E" Height="45" Margin="4,0,0,0"
-                                    Command="{Binding OpenDiscountDialogCommand}" ToolTip="تطبيق خصم">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="🏷️" Margin="0,0,4,0" Foreground="White" FontSize="15" VerticalAlignment="Center"/>
-                                    <TextBlock Text="خصم" Foreground="White" FontSize="13" VerticalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
+                                <!-- Transfer Table Button -->
+                                <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="38" Margin="0,0,3,0"
+                                        Command="{Binding OpenTransferTableDialogCommand}" ToolTip="نقل الطلب لطاولة فارغة أخرى"
+                                        IsEnabled="{Binding CanTransferOrMerge}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="SwapHorizontal" Width="14" Height="14" Margin="0,0,3,0" Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBlock Text="نقل طاولة" Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Merge Tables Button -->
+                                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Margin="3,0,3,0"
+                                        Command="{Binding OpenMergeTablesDialogCommand}" ToolTip="دمج الطلب مع طاولة مشغولة أخرى"
+                                        IsEnabled="{Binding CanTransferOrMerge}">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="CallMerge" Width="14" Height="14" Margin="0,0,3,0" Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBlock Text="دمج" Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Split Bill Button -->
+                                <Button Grid.Column="2" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeLatteBrush}" Height="38" Margin="3,0,0,0"
+                                        Command="{Binding OpenSplitBillDialogCommand}" ToolTip="تقسيم الفاتورة">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="CallSplit" Width="14" Height="14" Margin="0,0,3,0" Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBlock Text="تقسيم" Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
+
+                            <!-- Sub-row 1: Bill Actions (Print, Discount) -->
+                            <Grid Grid.Row="1">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Print Bill Button -->
+                                <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="#FF3A86C8" Height="36" Margin="0,0,3,0"
+                                        Command="{Binding PrintInvoiceCommand}" ToolTip="طباعة الفاتورة المؤقتة">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="Printer" Width="14" Height="14" Margin="0,0,3,0" Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBlock Text="طباعة الفاتورة" Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Discount Button -->
+                                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="#FFE09F3E" Height="36" Margin="3,0,0,0"
+                                        Command="{Binding OpenDiscountDialogCommand}" ToolTip="تطبيق خصم على الفاتورة">
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="TagOutline" Width="14" Height="14" Margin="0,0,3,0" Foreground="White" VerticalAlignment="Center"/>
+                                        <TextBlock Text="تطبيق خصم" Foreground="White" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </Grid>
                         </Grid>
 
                         <!-- Row 1: Direct Payment triggers (Cash / Card / Debt) -->
@@ -427,8 +458,8 @@
                 <RowDefinition Height="*" />    <!-- Menu Catalog Section -->
             </Grid.RowDefinitions>
 
-            <!-- Table Map Selector Section (Two Rows / طابقين متكيفة) -->
-            <Border Grid.Row="0" Height="175" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="15,10" Margin="0,0,0,12" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}">
+            <!-- Table Map Selector Section (Spacious & Comfortable / طابقين متكيفة برحابة) -->
+            <Border Grid.Row="0" Height="214" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="12,8" Margin="0,0,0,12" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}">
                 
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -437,191 +468,437 @@
                     </Grid.ColumnDefinitions>
 
                     <!-- Title & Legend -->
-                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,15,0" Width="100">
-                        <TextBlock Text="خريطة الطاولات" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,3" HorizontalAlignment="Right"/>
-                        <TextBlock Text="(21 طاولة)" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,0,6" HorizontalAlignment="Right"/>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,3">
+                    <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0" Width="105">
+                        <TextBlock Text="خريطة الطاولات" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,2" HorizontalAlignment="Right"/>
+                        <TextBlock Text="{Binding TotalTableCount, StringFormat='({0} طاولة)'}" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,0,4" HorizontalAlignment="Right"/>
+                        
+                        <!-- Cloud Sync Mini Badge -->
+                        <Border CornerRadius="8" Padding="5,2" Margin="0,0,0,5" HorizontalAlignment="Right"
+                                ToolTip="{Binding CloudConnectionTooltip}">
+                            <Border.Style>
+                                <Style TargetType="Border">
+                                    <Setter Property="Background" Value="#FEF3C7"/>
+                                    <Setter Property="BorderThickness" Value="1"/>
+                                    <Setter Property="BorderBrush" Value="#F59E0B"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                            <Setter Property="Background" Value="#ECFDF5"/>
+                                            <Setter Property="BorderBrush" Value="#10B981"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Border.Style>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse Width="7" Height="7" Margin="0,0,4,0" VerticalAlignment="Center">
+                                    <Ellipse.Style>
+                                        <Style TargetType="Ellipse">
+                                            <Setter Property="Fill" Value="#D97706"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                                    <Setter Property="Fill" Value="#10B981"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Ellipse.Style>
+                                </Ellipse>
+                                <TextBlock FontSize="9" FontWeight="Bold" VerticalAlignment="Center">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock">
+                                            <Setter Property="Foreground" Value="#B45309"/>
+                                            <Setter Property="Text" Value="محلي"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsCloudConnected}" Value="True">
+                                                    <Setter Property="Foreground" Value="#047857"/>
+                                                    <Setter Property="Text" Value="سحابة نشطة"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </StackPanel>
+                        </Border>
+
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2">
                             <Border Width="9" Height="9" CornerRadius="4.5" Background="{StaticResource SuccessBrush}" Margin="0,0,5,0"/>
                             <TextBlock Text="متاحة" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,3">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,2">
                             <Border Width="9" Height="9" CornerRadius="4.5" Background="{StaticResource AlertBrush}" Margin="0,0,5,0"/>
                             <TextBlock Text="مشغولة" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}"/>
                         </StackPanel>
                     </StackPanel>
 
-                    <!-- Scrollable Area for Tables (Adaptive Two Rows) -->
-                    <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" helpers:SmoothScrollHelper.SmoothScroll="True" PanningMode="HorizontalOnly" PanningDeceleration="0.001">
-                        <ListBox VirtualizingPanel.IsVirtualizing="True" 
-                                 VirtualizingPanel.VirtualizationMode="Recycling" 
-                                 ScrollViewer.CanContentScroll="False" 
-                                 ItemsSource="{Binding Tables}" 
-                                 SelectedItem="{Binding SelectedTable}" 
-                                 BorderThickness="0" 
-                                 Background="Transparent" 
-                                 HorizontalAlignment="Stretch"
-                                 HorizontalContentAlignment="Stretch"
-                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled" 
-                                 RequestBringIntoView="ListBox_RequestBringIntoView">
-                            <ListBox.ItemsPanel>
-                                <ItemsPanelTemplate>
-                                    <UniformGrid Rows="2" HorizontalAlignment="Stretch" />
-                                </ItemsPanelTemplate>
-                            </ListBox.ItemsPanel>
-                            <ListBox.ItemContainerStyle>
-                                <Style TargetType="ListBoxItem">
-                                    <Setter Property="Background" Value="Transparent"/>
-                                    <Setter Property="Padding" Value="0"/>
-                                    <Setter Property="Margin" Value="2,2"/>
-                                    <Setter Property="HorizontalContentAlignment" Value="Center"/>
-                                    <Setter Property="VerticalContentAlignment" Value="Center"/>
-                                    <Setter Property="Template">
-                                        <Setter.Value>
-                                            <ControlTemplate TargetType="ListBoxItem">
-                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                            </ControlTemplate>
-                                        </Setter.Value>
-                                    </Setter>
-                                </Style>
-                            </ListBox.ItemContainerStyle>
-                            <ListBox.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Command="{Binding DataContext.SelectTableCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"
-                                            Width="76" Height="74" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0">
-                                        <Button.Style>
-                                            <Style TargetType="Button">
-                                                <Setter Property="FontFamily" Value="{StaticResource CairoFont}" />
-                                                <Setter Property="Cursor" Value="Hand" />
-                                                <Setter Property="Background" Value="Transparent"/>
-                                                <Setter Property="BorderThickness" Value="0"/>
-                                                <Setter Property="Template">
-                                                    <Setter.Value>
-                                                        <ControlTemplate TargetType="Button">
-                                                            <Grid>
-                                                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                            </Grid>
-                                                        </ControlTemplate>
-                                                    </Setter.Value>
-                                                </Setter>
-                                            </Style>
-                                        </Button.Style>
-                                        
-                                        <Grid Width="74" Height="72">
-                                            <!-- Top Chair -->
-                                            <Border Width="18" Height="6" CornerRadius="3,3,0,0" VerticalAlignment="Top" HorizontalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="#D4A373"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Occupied">
-                                                                <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                            </Border>
-                                            
-                                            <!-- Bottom Chair -->
-                                            <Border Width="18" Height="6" CornerRadius="0,0,3,3" VerticalAlignment="Bottom" HorizontalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="#D4A373"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Occupied">
-                                                                <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                            </Border>
+                    <!-- Tables Area with Zone Filter Tabs -->
+                    <Grid Grid.Column="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/> <!-- Zone Filter Bar -->
+                            <RowDefinition Height="*"/>    <!-- Scrollable Adaptive Tables Grid with Side Chevrons -->
+                        </Grid.RowDefinitions>
 
-                                            <!-- Left Chair -->
-                                            <Border Width="6" Height="18" CornerRadius="3,0,0,3" HorizontalAlignment="Left" VerticalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="#D4A373"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Occupied">
-                                                                <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                            </Border>
+                        <!-- Zone Filter Pills & Takeaway Orders Bar -->
+                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/> <!-- Takeaway Action & Active Pills -->
+                                <ColumnDefinition Width="*"/>    <!-- Zone Filters -->
+                            </Grid.ColumnDefinitions>
 
-                                            <!-- Right Chair -->
-                                            <Border Width="6" Height="18" CornerRadius="0,3,3,0" HorizontalAlignment="Right" VerticalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="#D4A373"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Occupied">
-                                                                <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
-                                                    </Style>
-                                                </Border.Style>
-                                            </Border>
+                            <!-- Takeaway Button & Active Takeaway Orders -->
+                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Command="{Binding OpenTakeawayCommand}" Margin="0,0,6,0" Cursor="Hand" Padding="10,2" Height="26">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                            <Setter Property="Background" Value="#E07A5F"/>
+                                            <Setter Property="BorderThickness" Value="0"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding IsTakeawayActive}" Value="True">
+                                                    <Setter Property="Background" Value="#C25438"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="BagChecked" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0" Foreground="White"/>
+                                        <TextBlock Text="+ سفري (Takeaway)" FontSize="10.5" FontWeight="Black" Foreground="White" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
 
-                                            <!-- Main Circular Table -->
-                                            <Border Width="54" Height="54" CornerRadius="27" BorderThickness="2" VerticalAlignment="Center" HorizontalAlignment="Center">
-                                                <Border.Style>
-                                                    <Style TargetType="Border">
-                                                        <Setter Property="Background" Value="{StaticResource CoffeeCreamBrush}"/>
-                                                        <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
-                                                        <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Occupied">
-                                                                <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
-                                                                <Setter Property="BorderBrush" Value="White"/>
-                                                            </DataTrigger>
-                                                            <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                                                <Setter Property="BorderBrush" Value="White"/>
-                                                            </DataTrigger>
-                                                            <!-- Highlight Selected Table -->
-                                                            <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
-                                                                <Setter Property="BorderBrush" Value="{StaticResource CoffeeDeepBrush}"/>
-                                                                <Setter Property="BorderThickness" Value="4"/>
-                                                            </DataTrigger>
-                                                        </Style.Triggers>
+                                <!-- Active Takeaway Orders Badges -->
+                                <ItemsControl ItemsSource="{Binding ActiveTakeawayOrders}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal"/>
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Command="{Binding DataContext.OpenTakeawayCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                    CommandParameter="{Binding}"
+                                                    Height="26" Padding="6,1" Margin="0,0,4,0" Cursor="Hand"
+                                                    Background="#FFF5EB" BorderBrush="#E07A5F" BorderThickness="1">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                                        <Setter Property="Foreground" Value="#E07A5F"/>
                                                     </Style>
-                                                </Border.Style>
-                                                
-                                                <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,1,0,0">
-                                                    <TextBlock Text="{Binding Number}" FontSize="20" FontWeight="Black" HorizontalAlignment="Center" Foreground="White" Margin="0,0,0,-2"/>
-                                                    <TextBlock FontSize="8.5" FontWeight="Bold" HorizontalAlignment="Center" Margin="0">
-                                                        <TextBlock.Style>
-                                                            <Style TargetType="TextBlock">
-                                                                <Setter Property="Text" Value="مشغولة"/>
-                                                                <Setter Property="Foreground" Value="#F8F9FA"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding Status}" Value="Free">
-                                                                        <Setter Property="Text" Value="متاحة"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </TextBlock.Style>
-                                                    </TextBlock>
+                                                </Button.Style>
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="BagChecked" Width="11" Height="11" Margin="0,0,3,0" Foreground="#E07A5F" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding Id, StringFormat='سفري #{0}'}" FontSize="10" FontWeight="Bold" Foreground="#A04020" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="{Binding Total, StringFormat=' ({0:F1} ₪)'}" FontSize="9.5" FontWeight="SemiBold" Foreground="#A04020" VerticalAlignment="Center"/>
                                                 </StackPanel>
-                                            </Border>
-                                        </Grid>
-                                    </Button>
-                                </DataTemplate>
-                            </ListBox.ItemTemplate>
-                        </ListBox>
-                    </ScrollViewer>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+
+                            <!-- Zone Filter Pills (Real Material Vector Icons) -->
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
+                                <!-- All -->
+                                <Button Command="{Binding FilterTablesByZoneCommand}" CommandParameter="All" Margin="0,0,6,0" Cursor="Hand" Padding="10,3" Height="26">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                            <Setter Property="Background" Value="#F8F3ED"/>
+                                            <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedTableZone}" Value="All">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#C5A059"/>
+                                                    <Setter Property="BorderThickness" Value="1.5"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="ViewGridOutline" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <TextBlock Text="{Binding TotalTableCount, StringFormat='الكل ({0})'}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Upper Floor -->
+                                <Button Command="{Binding FilterTablesByZoneCommand}" CommandParameter="Upper" Margin="0,0,6,0" Cursor="Hand" Padding="10,3" Height="26">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                            <Setter Property="Background" Value="#F8F3ED"/>
+                                            <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedTableZone}" Value="Upper">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#C5A059"/>
+                                                    <Setter Property="BorderThickness" Value="1.5"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="ArrowTopRightThick" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <TextBlock Text="{Binding UpperTableCount, StringFormat='الطابق العلوي ({0})'}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Lower Floor -->
+                                <Button Command="{Binding FilterTablesByZoneCommand}" CommandParameter="Lower" Margin="0,0,6,0" Cursor="Hand" Padding="10,3" Height="26">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                            <Setter Property="Background" Value="#F8F3ED"/>
+                                            <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedTableZone}" Value="Lower">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#C5A059"/>
+                                                    <Setter Property="BorderThickness" Value="1.5"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="ArrowBottomRightThick" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <TextBlock Text="{Binding LowerTableCount, StringFormat='الطابق السفلي ({0})'}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+
+                                <!-- Outdoor -->
+                                <Button Command="{Binding FilterTablesByZoneCommand}" CommandParameter="Outdoor" Margin="0,0,4,0" Cursor="Hand" Padding="10,3" Height="26">
+                                    <Button.Style>
+                                        <Style TargetType="Button" BasedOn="{StaticResource TouchButtonStyle}">
+                                            <Setter Property="Background" Value="#F8F3ED"/>
+                                            <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                            <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
+                                            <Setter Property="BorderThickness" Value="1"/>
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding SelectedTableZone}" Value="Outdoor">
+                                                    <Setter Property="Background" Value="{StaticResource PrimaryBrush}"/>
+                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                    <Setter Property="BorderBrush" Value="#C5A059"/>
+                                                    <Setter Property="BorderThickness" Value="1.5"/>
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </Button.Style>
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="WeatherSunny" Width="13" Height="13" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <TextBlock Text="{Binding OutdoorTableCount, StringFormat='برا ({0})'}" FontSize="11" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+
+                        <!-- Scrollable Area for Tables with Left/Right Chevrons -->
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/> <!-- Scroll Left Button -->
+                                <ColumnDefinition Width="*"/>    <!-- ScrollViewer -->
+                                <ColumnDefinition Width="Auto"/> <!-- Scroll Right Button -->
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Scroll Left Button -->
+                            <Button Grid.Column="0" Click="ScrollTablesLeft_Click" 
+                                    Width="24" Height="64" Margin="0,0,4,0" 
+                                    Padding="0" Cursor="Hand" VerticalAlignment="Center"
+                                    Background="#F3EDE3" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1"
+                                    ToolTip="تمرير لليسار">
+                                <Button.Resources>
+                                    <Style TargetType="Border">
+                                        <Setter Property="CornerRadius" Value="6"/>
+                                    </Style>
+                                </Button.Resources>
+                                <materialDesign:PackIcon Kind="ChevronLeft" Width="18" Height="18" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Button>
+
+                            <!-- Scrollable Area for Tables (Adaptive Two Rows) -->
+                            <ScrollViewer x:Name="TablesScrollViewer" Grid.Column="1" 
+                                          HorizontalScrollBarVisibility="Auto" 
+                                          VerticalScrollBarVisibility="Disabled" 
+                                          helpers:SmoothScrollHelper.SmoothScroll="True" 
+                                          PanningMode="HorizontalOnly" 
+                                          PanningDeceleration="0.001">
+                                <ListBox VirtualizingPanel.IsVirtualizing="True" 
+                                     VirtualizingPanel.VirtualizationMode="Recycling" 
+                                     ScrollViewer.CanContentScroll="False" 
+                                     ItemsSource="{Binding Tables}" 
+                                     SelectedItem="{Binding SelectedTable, Mode=OneWay}" 
+                                     BorderThickness="0" 
+                                     Background="Transparent" 
+                                     HorizontalAlignment="Left"
+                                     VerticalAlignment="Center"
+                                     HorizontalContentAlignment="Left"
+                                     ScrollViewer.HorizontalScrollBarVisibility="Auto" 
+                                     ScrollViewer.VerticalScrollBarVisibility="Disabled" 
+                                     RequestBringIntoView="ListBox_RequestBringIntoView">
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <UniformGrid Rows="2" HorizontalAlignment="Left" />
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemContainerStyle>
+                                    <Style TargetType="ListBoxItem">
+                                        <Setter Property="Background" Value="Transparent"/>
+                                        <Setter Property="Padding" Value="0"/>
+                                        <Setter Property="Margin" Value="4,3"/>
+                                        <Setter Property="HorizontalContentAlignment" Value="Center"/>
+                                        <Setter Property="VerticalContentAlignment" Value="Center"/>
+                                        <Setter Property="Template">
+                                            <Setter.Value>
+                                                <ControlTemplate TargetType="ListBoxItem">
+                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </ControlTemplate>
+                                            </Setter.Value>
+                                        </Setter>
+                                    </Style>
+                                </ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Command="{Binding DataContext.SelectTableCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"
+                                                Width="80" Height="76" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0">
+                                            <Button.Style>
+                                                <Style TargetType="Button">
+                                                    <Setter Property="FontFamily" Value="{StaticResource CairoFont}" />
+                                                    <Setter Property="Cursor" Value="Hand" />
+                                                    <Setter Property="Background" Value="Transparent"/>
+                                                    <Setter Property="BorderThickness" Value="0"/>
+                                                    <Setter Property="Template">
+                                                        <Setter.Value>
+                                                            <ControlTemplate TargetType="Button">
+                                                                <Grid>
+                                                                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                                </Grid>
+                                                            </ControlTemplate>
+                                                        </Setter.Value>
+                                                    </Setter>
+                                                </Style>
+                                            </Button.Style>
+                                            
+                                            <Grid Width="78" Height="74">
+                                                <!-- Top Chair -->
+                                                <Border Width="20" Height="6" CornerRadius="3,3,0,0" VerticalAlignment="Top" HorizontalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#D4A373"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Occupied">
+                                                                    <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Free">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+                                                
+                                                <!-- Bottom Chair -->
+                                                <Border Width="20" Height="6" CornerRadius="0,0,3,3" VerticalAlignment="Bottom" HorizontalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#D4A373"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Occupied">
+                                                                    <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Free">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+
+                                                <!-- Left Chair -->
+                                                <Border Width="6" Height="20" CornerRadius="3,0,0,3" HorizontalAlignment="Left" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#D4A373"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Occupied">
+                                                                    <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Free">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+
+                                                <!-- Right Chair -->
+                                                <Border Width="6" Height="20" CornerRadius="0,3,3,0" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="#D4A373"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Occupied">
+                                                                    <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Free">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                </Border>
+
+                                                <!-- Main Circular Table -->
+                                                <Border Width="56" Height="56" CornerRadius="28" BorderThickness="2" VerticalAlignment="Center" HorizontalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                            <Setter Property="BorderBrush" Value="{StaticResource CoffeeWarmBrush}"/>
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Occupied">
+                                                                    <Setter Property="Background" Value="{StaticResource AlertBrush}"/>
+                                                                    <Setter Property="BorderBrush" Value="White"/>
+                                                                </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="Free">
+                                                                    <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
+                                                                    <Setter Property="BorderBrush" Value="White"/>
+                                                                </DataTrigger>
+                                                                <!-- Highlight Selected Table -->
+                                                                <DataTrigger Binding="{Binding IsSelected, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="True">
+                                                                    <Setter Property="BorderBrush" Value="{StaticResource CoffeeDeepBrush}"/>
+                                                                    <Setter Property="BorderThickness" Value="4"/>
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    
+                                                    <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Margin="0,1,0,0">
+                                                        <TextBlock Text="{Binding Number}" FontSize="18" FontWeight="Black" HorizontalAlignment="Center" Foreground="White" Margin="0,0,0,-2"/>
+                                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,1,0,0">
+                                                            <materialDesign:PackIcon Kind="{Binding ZoneIconKind}" Width="9" Height="9" Foreground="#FAF7F2" VerticalAlignment="Center" Margin="0,0,2,0"/>
+                                                            <TextBlock Text="{Binding ZoneShortName}" FontSize="8.5" FontWeight="Bold" Foreground="#FAF7F2" VerticalAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </StackPanel>
+                                                </Border>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                            </ScrollViewer>
+
+                            <!-- Scroll Right Button -->
+                            <Button Grid.Column="2" Click="ScrollTablesRight_Click" 
+                                    Width="24" Height="64" Margin="4,0,0,0" 
+                                    Padding="0" Cursor="Hand" VerticalAlignment="Center"
+                                    Background="#F3EDE3" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1"
+                                    ToolTip="تمرير لليمين">
+                                <Button.Resources>
+                                    <Style TargetType="Border">
+                                        <Setter Property="CornerRadius" Value="6"/>
+                                    </Style>
+                                </Button.Resources>
+                                <materialDesign:PackIcon Kind="ChevronRight" Width="18" Height="18" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Button>
+                        </Grid>
+                    </Grid>
                 </Grid>
             </Border>
 
@@ -692,7 +969,7 @@
                                  ItemsSource="{Binding Categories}" 
                                  BorderThickness="0" 
                                  Background="Transparent" 
-                                 SelectedItem="{Binding SelectedCategory}" 
+                                 SelectedItem="{Binding SelectedCategory, Mode=OneWay}" 
                                  Margin="0,0,0,10">
                             <ListBox.ItemsPanel>
                                 <ItemsPanelTemplate>
@@ -925,7 +1202,7 @@
                                             </DataGridTextColumn.ElementStyle>
                                         </DataGridTextColumn>
 
-                                        <DataGridTextColumn Header="رقم الطاولة" Binding="{Binding TableId}" Width="100">
+                                        <DataGridTextColumn Header="الطاولة" Binding="{Binding DisplayTableNumber}" Width="100">
                                             <DataGridTextColumn.ElementStyle>
                                                 <Style TargetType="TextBlock">
                                                     <Setter Property="VerticalAlignment" Value="Center"/>
@@ -1352,7 +1629,7 @@
                                                 <Setter Property="Foreground" Value="{StaticResource CoffeeDarkTextBrush}"/>
                                                 <Style.Triggers>
                                                     <!-- Trigger background if modifier is selected -->
-                                                    <DataTrigger Binding="{Binding DataContext.SelectedModifiers.Contains(.), RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                                    <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                                         <Setter Property="Background" Value="{StaticResource CoffeeWarmBrush}"/>
                                                         <Setter Property="Foreground" Value="White"/>
                                                     </DataTrigger>
@@ -1360,13 +1637,13 @@
                                             </Style>
                                         </Button.Style>
                                         <Grid HorizontalAlignment="Stretch">
-                                            <TextBlock Text="{Binding}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="20,0"/>
+                                            <TextBlock Text="{Binding Name}" FontSize="15" FontWeight="SemiBold" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="20,0"/>
                                             <TextBlock Text="✓" FontSize="18" FontWeight="Bold" HorizontalAlignment="Left" VerticalAlignment="Center" Margin="20,0">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
                                                         <Setter Property="Visibility" Value="Collapsed"/>
                                                         <Style.Triggers>
-                                                            <DataTrigger Binding="{Binding DataContext.SelectedModifiers.Contains(.), RelativeSource={RelativeSource AncestorType=UserControl}}" Value="True">
+                                                            <DataTrigger Binding="{Binding IsSelected}" Value="True">
                                                                 <Setter Property="Visibility" Value="Visible"/>
                                                             </DataTrigger>
                                                         </Style.Triggers>

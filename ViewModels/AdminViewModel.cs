@@ -4,6 +4,8 @@ using System.Collections.ObjectModel;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -16,9 +18,11 @@ using DoubleShoter.Helpers;
 
 namespace DoubleShoter.ViewModels
 {
-    public partial class AdminViewModel : ObservableObject
+    public partial class AdminViewModel : ObservableObject, IDisposable
     {
         private readonly MainViewModel _mainViewModel;
+        private CancellationTokenSource? _updateCts;
+        private Services.UpdateReleaseInfo? _pendingRelease;
 
         // Categories Tab
         [ObservableProperty] private ObservableCollection<Category> _categories = new();
@@ -176,13 +180,13 @@ namespace DoubleShoter.ViewModels
 
 
         // Receipt Customizer Observable Properties
-        [ObservableProperty] private string _receiptShopName = "OMERTA Cafe";
-        [ObservableProperty] private string _receiptSubtitle = "مقهى أوميرتا - قهوة ومشروبات مميزة";
+        [ObservableProperty] private string _receiptShopName = "ROMA Cafe";
+        [ObservableProperty] private string _receiptSubtitle = "مقهى روما - قهوة ومشروبات مميزة";
         [ObservableProperty] private string _receiptPhone = "";
         [ObservableProperty] private string _receiptAddress = "";
         [ObservableProperty] private string _receiptTaxNumber = "";
         [ObservableProperty] private string _receiptFooterMsg = "شكراً لزيارتكم! أهلاً وسهلاً بكم دائماً";
-        [ObservableProperty] private string _receiptFooterSub = "OMERTA Cafe POS System";
+        [ObservableProperty] private string _receiptFooterSub = "ROMA Cafe POS System";
 
         [ObservableProperty] private bool _showReceiptLogo = true;
         [ObservableProperty] private string _receiptLogoPath = "";
@@ -312,13 +316,55 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty] private ObservableCollection<string> _supportedCities = new();
         [ObservableProperty] private string _selectedCity = "تحديد تلقائي";
 
+        // OTA Auto-Update Properties
+        [ObservableProperty] private string _currentAppVersion = $"v{Services.AutoUpdateService.GetCurrentVersion()}";
+        [ObservableProperty] private string _updateStatusMessage = "اضغط على (البحث عن تحديثات) للتحقق من أحدث إصدار رسمي للنظام.";
+        [ObservableProperty] private string _updateReleaseNotes = string.Empty;
+        [ObservableProperty] private string _availableVersionText = string.Empty;
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
+        private bool _isCheckingUpdate = false;
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CanStartInstall))]
+        private bool _isUpdateAvailable = false;
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(CanCheckForUpdates))]
+        [NotifyPropertyChangedFor(nameof(CanStartInstall))]
+        private bool _isDownloadingUpdate = false;
+        [ObservableProperty] private double _downloadProgressPercent = 0;
+
+        public bool CanCheckForUpdates => !IsCheckingUpdate && !IsDownloadingUpdate;
+        public bool CanStartInstall => IsUpdateAvailable && !IsDownloadingUpdate;
+
         public AdminViewModel(MainViewModel mainViewModel)
         {
             _mainViewModel = mainViewModel;
-            LoadData();
+            if (_mainViewModel.LatestAvailableUpdate != null &&
+                Services.AutoUpdateService.IsNewerVersion(Services.AutoUpdateService.GetCurrentVersion(), _mainViewModel.LatestAvailableUpdate.Version))
+            {
+                _pendingRelease = _mainViewModel.LatestAvailableUpdate;
+                IsUpdateAvailable = true;
+                AvailableVersionText = $"v{_pendingRelease.Version}";
+                UpdateReleaseNotes = string.IsNullOrWhiteSpace(_pendingRelease.ReleaseNotes)
+                    ? "تحديث جديد رسمي يشمل تحسينات الأداء والأمان دون المساس بالمبيعات أو الفواتير."
+                    : _pendingRelease.ReleaseNotes;
+                UpdateStatusMessage = $"يتوفر إصدار جديد رسمي ({AvailableVersionText}) جاهز للتنزيل والتثبيت الآمن!";
+            }
+            _ = LoadDataAsync(reloadSettings: true);
         }
 
-        private async void LoadData()
+        public void Dispose()
+        {
+            try
+            {
+                _updateCts?.Cancel();
+                _updateCts?.Dispose();
+                _updateCts = null;
+            }
+            catch { }
+        }
+
+        private async System.Threading.Tasks.Task LoadDataAsync(bool reloadSettings = false)
         {
             try
             {
@@ -352,14 +398,19 @@ namespace DoubleShoter.ViewModels
                 // Populate recipe rows
                 RefreshRecipeRows();
 
-                // Load Printer settings
-                LoadPrinterSettings();
+                // Only reload settings on initial load so saving a product/category never clobbers unsaved settings edits
+                if (reloadSettings)
+                {
+                    LoadPrinterSettings();
+                }
             }
             catch (Exception ex)
             {
                 MessageBox.Show($"خطأ أثناء تحميل بيانات الإدارة: {ex.Message}");
             }
         }
+
+        private void LoadData() => _ = LoadDataAsync(reloadSettings: false);
 
         private void LoadPrinterSettings()
         {
@@ -618,6 +669,8 @@ namespace DoubleShoter.ViewModels
         private void ClearCategoryForm()
         {
             SelectedCategory = null;
+            NewCategoryName = string.Empty;
+            CategoryImagePath = null;
         }
 
         [RelayCommand]
@@ -629,20 +682,27 @@ namespace DoubleShoter.ViewModels
                 return;
             }
 
-            var cat = SelectedCategory ?? new Category();
-            cat.NameAr = NewCategoryName;
-            cat.Icon = string.IsNullOrEmpty(cat.Icon) ? "Coffee" : cat.Icon;
-            cat.IsArchived = false;
-            cat.ImagePath = CategoryImagePath;
+            try
+            {
+                var cat = SelectedCategory ?? new Category();
+                cat.NameAr = NewCategoryName.Trim();
+                cat.Icon = string.IsNullOrEmpty(cat.Icon) ? "Coffee" : cat.Icon;
+                cat.IsArchived = false;
+                cat.ImagePath = CategoryImagePath;
 
-            DatabaseHelper.SaveCategory(cat);
-            _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
-            
-            SelectedCategory = null; // Clear form
-            NewCategoryName = string.Empty;
-            CategoryImagePath = null;
-            LoadData();
-            MessageBox.Show("تم حفظ التصنيف بنجاح.");
+                DatabaseHelper.SaveCategory(cat);
+                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                
+                SelectedCategory = null; // Clear form
+                NewCategoryName = string.Empty;
+                CategoryImagePath = null;
+                LoadData();
+                MessageBox.Show("تم حفظ التصنيف بنجاح.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"خطأ أثناء حفظ التصنيف: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         [RelayCommand]
@@ -651,10 +711,17 @@ namespace DoubleShoter.ViewModels
             var result = MessageBox.Show($"هل أنت متأكد من أرشفة تصنيف {category.NameAr}؟", "تأكيد الأرشفة", MessageBoxButton.YesNo);
             if (result == MessageBoxResult.Yes)
             {
-                category.IsArchived = true;
-                DatabaseHelper.SaveCategory(category);
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
-                LoadData();
+                try
+                {
+                    category.IsArchived = true;
+                    DatabaseHelper.SaveCategory(category);
+                    _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                    LoadData();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"خطأ أثناء أرشفة التصنيف: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
             }
         }
         #endregion
@@ -680,6 +747,16 @@ namespace DoubleShoter.ViewModels
         private void ClearProductForm()
         {
             SelectedProduct = null;
+            ProdNameAr = string.Empty;
+            ProdPrice = 0;
+            ProdCategory = null;
+            ProdUnit = "Pieces";
+            ProdModifiersString = string.Empty;
+            ProductImagePath = null;
+            ProdSizes.Clear();
+            NewSizeName = string.Empty;
+            NewSizePrice = 0;
+            RefreshRecipeRows();
         }
 
         [RelayCommand]
@@ -703,9 +780,10 @@ namespace DoubleShoter.ViewModels
                 return;
             }
 
-            // Parse modifiers
-            var mods = ProdModifiersString.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries)
+            // Parse modifiers (support both English ',' and Arabic '،' separators)
+            var mods = ProdModifiersString.Split(new[] { ',', '،' }, StringSplitOptions.RemoveEmptyEntries)
                                            .Select(m => m.Trim())
+                                           .Where(m => !string.IsNullOrEmpty(m))
                                            .ToList();
             string modsJson = JsonSerializer.Serialize(mods);
 
@@ -726,22 +804,29 @@ namespace DoubleShoter.ViewModels
                                      .ToList();
             string sizesJson = JsonSerializer.Serialize(sizesList);
 
-            var prod = SelectedProduct ?? new Product();
-            prod.NameAr = ProdNameAr;
-            prod.CategoryId = ProdCategory.Id;
-            prod.Price = ProdPrice;
-            prod.Unit = ProdUnit;
-            prod.ModifiersJson = modsJson;
-            prod.SizesJson = sizesJson;
-            prod.RecipeJson = recipeJson;
-            prod.IsArchived = false;
-            prod.ImagePath = ProductImagePath;
+            try
+            {
+                var prod = SelectedProduct ?? new Product();
+                prod.NameAr = ProdNameAr.Trim();
+                prod.CategoryId = ProdCategory.Id;
+                prod.Price = ProdPrice;
+                prod.Unit = ProdUnit;
+                prod.ModifiersJson = modsJson;
+                prod.SizesJson = sizesJson;
+                prod.RecipeJson = recipeJson;
+                prod.IsArchived = false;
+                prod.ImagePath = ProductImagePath;
 
-            DatabaseHelper.SaveProduct(prod);
-            _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
-            ClearProductForm();
-            LoadData();
-            MessageBox.Show("تم حفظ المنتج بنجاح.");
+                DatabaseHelper.SaveProduct(prod);
+                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                ClearProductForm();
+                LoadData();
+                MessageBox.Show("تم حفظ المنتج بنجاح.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"خطأ أثناء حفظ المنتج: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         [RelayCommand]
@@ -778,10 +863,17 @@ namespace DoubleShoter.ViewModels
             var result = MessageBox.Show($"هل أنت متأكد من أرشفة منتج {prod.NameAr}؟", "تأكيد الأرشفة", MessageBoxButton.YesNo);
             if (result == MessageBoxResult.Yes)
             {
-                prod.IsArchived = true;
-                DatabaseHelper.SaveProduct(prod);
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
-                LoadData();
+                try
+                {
+                    prod.IsArchived = true;
+                    DatabaseHelper.SaveProduct(prod);
+                    _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                    LoadData();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show($"خطأ أثناء أرشفة المنتج: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+                }
             }
         }
         #endregion
@@ -814,16 +906,23 @@ namespace DoubleShoter.ViewModels
                 return;
             }
 
-            var item = SelectedInventoryItem ?? new InventoryItem();
-            item.NameAr = InvNameAr;
-            item.StockLevel = InvStockLevel;
-            item.Unit = InvUnit;
-            item.MinStockLevel = InvMinStockLevel;
+            try
+            {
+                var item = SelectedInventoryItem ?? new InventoryItem();
+                item.NameAr = InvNameAr.Trim();
+                item.StockLevel = InvStockLevel;
+                item.Unit = InvUnit;
+                item.MinStockLevel = InvMinStockLevel;
 
-            DatabaseHelper.SaveInventoryItem(item);
-            ClearInventoryForm();
-            LoadData();
-            MessageBox.Show("تم حفظ المكون بنجاح.");
+                DatabaseHelper.SaveInventoryItem(item);
+                ClearInventoryForm();
+                LoadData();
+                MessageBox.Show("تم حفظ المكون بنجاح.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"خطأ أثناء حفظ المكون: {ex.Message}", "خطأ", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
         #endregion
 
@@ -834,8 +933,8 @@ namespace DoubleShoter.ViewModels
             var sfd = new SaveFileDialog
             {
                 Filter = "نسخة احتياطية كاملة JSON (*.json)|*.json",
-                FileName = $"OMERTA_Cafe_Backup_{DateTime.Now:yyyyMMdd_HHmmss}.json",
-                Title = "حفظ نسخة احتياطية كاملة - OMERTA Cafe"
+                FileName = $"ROMA_Cafe_Backup_{DateTime.Now:yyyyMMdd_HHmmss}.json",
+                Title = "حفظ نسخة احتياطية كاملة - ROMA Cafe"
             };
 
             if (sfd.ShowDialog() == true)
@@ -941,6 +1040,146 @@ namespace DoubleShoter.ViewModels
         {
             await Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
             ToastManager.ShowSuccess("تمت مزامنة المنيو والأصناف مع تطبيق الجارسون بنجاح!", "مزامنة سحابية");
+        }
+
+        [RelayCommand]
+        private async Task CheckForUpdates()
+        {
+            if (IsCheckingUpdate || IsDownloadingUpdate) return;
+
+            _updateCts?.Cancel();
+            _updateCts?.Dispose();
+            _updateCts = new CancellationTokenSource();
+
+            IsCheckingUpdate = true;
+            UpdateStatusMessage = "جاري الاتصال بخادم التحديثات الرسمي وفحص أحدث إصدار...";
+
+            try
+            {
+                var result = await Services.AutoUpdateService.Instance.CheckForUpdateAsync(_updateCts.Token);
+                if (!result.Success)
+                {
+                    IsUpdateAvailable = false;
+                    _pendingRelease = null;
+                    UpdateReleaseNotes = string.Empty;
+                    AvailableVersionText = string.Empty;
+                    UpdateStatusMessage = result.ErrorMessage ?? "تعذر التحقق من التحديثات حالياً.";
+                    ToastManager.ShowWarning(UpdateStatusMessage, "تحديثات النظام");
+                    return;
+                }
+
+                if (result.IsUpdateAvailable && result.ReleaseInfo != null)
+                {
+                    _pendingRelease = result.ReleaseInfo;
+                    _mainViewModel.LatestAvailableUpdate = result.ReleaseInfo;
+                    IsUpdateAvailable = true;
+                    AvailableVersionText = $"v{result.ReleaseInfo.Version}";
+                    UpdateReleaseNotes = string.IsNullOrWhiteSpace(result.ReleaseInfo.ReleaseNotes)
+                        ? "تحديث رسمي جديد للنظام مع الحفاظ التام على كافة المبيعات والفواتير."
+                        : result.ReleaseInfo.ReleaseNotes;
+                    UpdateStatusMessage = $"🎉 يتوفر تحديث جديد ({AvailableVersionText})! اضغط على زر التثبيت لتحديث النظام تلقائياً بأمان.";
+                    ToastManager.ShowInfo($"يتوفر إصدار جديد {AvailableVersionText}", "تحديث متاح");
+                }
+                else
+                {
+                    IsUpdateAvailable = false;
+                    _pendingRelease = null;
+                    _mainViewModel.LatestAvailableUpdate = null;
+                    AvailableVersionText = string.Empty;
+                    UpdateReleaseNotes = string.Empty;
+                    UpdateStatusMessage = $"✅ نظامك محدّث بالكامل على أحدث إصدار رسمي ({CurrentAppVersion}).";
+                    ToastManager.ShowSuccess("أنت تستخدم أحدث إصدار من نظام ROMA Cafe!", "تحديثات النظام");
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                UpdateStatusMessage = "تم إلغاء عملية البحث عن التحديثات.";
+            }
+            catch (Exception ex)
+            {
+                UpdateStatusMessage = $"حدث خطأ أثناء الفحص: {ex.Message}";
+                ToastManager.ShowWarning(UpdateStatusMessage, "تحديثات النظام");
+            }
+            finally
+            {
+                IsCheckingUpdate = false;
+            }
+        }
+
+        [RelayCommand]
+        private async Task DownloadAndInstallUpdate()
+        {
+            if (_pendingRelease == null || IsDownloadingUpdate) return;
+
+            var confirm = MessageBox.Show(
+                $"سيقوم النظام الآن بالخطوات التالية تلقائياً وبأمان تام:\n\n" +
+                $"1. أخذ نسخة احتياطية فورية لكافة الفواتير والمبيعات قبل التحديث.\n" +
+                $"2. تنزيل الإصدار الجديد (v{_pendingRelease.Version}) والتحقق من بصمته الأمنية (SHA-256).\n" +
+                $"3. إغلاق البرنامج تلقائياً وتثبيت التحديث ثم إعادة تشغيل النظام فوراً.\n\n" +
+                $"ملاحظة: لن يتم حذف أي فاتورة أو مبيعات أو إعدادات أو أصناف خاصة.\n\n" +
+                $"هل تريد البدء بتنزيل وتثبيت التحديث الآن؟",
+                $"تأكيد الترقية إلى الإصدار v{_pendingRelease.Version}",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Question,
+                MessageBoxResult.Yes,
+                MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+
+            if (confirm != MessageBoxResult.Yes) return;
+
+            _updateCts?.Cancel();
+            _updateCts?.Dispose();
+            _updateCts = new CancellationTokenSource();
+
+            IsDownloadingUpdate = true;
+            DownloadProgressPercent = 0;
+            UpdateStatusMessage = $"⬇️ جاري تنزيل الإصدار v{_pendingRelease.Version} والتحقق من سلامة الملف...";
+
+            try
+            {
+                var progress = new Progress<double>(pct =>
+                {
+                    DownloadProgressPercent = Math.Round(pct, 1);
+                    UpdateStatusMessage = pct >= 99.5
+                        ? "🔒 جاري التحقق من البصمة الأمنية (SHA-256)..."
+                        : $"⬇️ جاري تنزيل التحديث v{_pendingRelease.Version}... ({pct:F0}%)";
+                });
+
+                string verifiedPath = await Services.AutoUpdateService.Instance
+                    .DownloadAndVerifyUpdateAsync(_pendingRelease, progress, _updateCts.Token);
+
+                UpdateStatusMessage = "💾 جاري أخذ نسخة احتياطية فورية وتشغيل المثبّت الآمن...";
+                Services.AutoUpdateService.Instance.BackupAndLaunchInstaller(verifiedPath, _pendingRelease.Version);
+
+                // Gracefully shut down current instance so Inno Setup upgrades binaries and auto-relaunches
+                Application.Current?.Shutdown();
+            }
+            catch (OperationCanceledException)
+            {
+                UpdateStatusMessage = "تم إلغاء تنزيل التحديث. يمكنك المحاولة مجدداً في أي وقت.";
+                DownloadProgressPercent = 0;
+            }
+            catch (Exception ex)
+            {
+                UpdateStatusMessage = $"⚠️ تعذر تثبيت التحديث: {ex.Message}";
+                DownloadProgressPercent = 0;
+                MessageBox.Show(
+                    $"تعذر إكمال عملية التحديث التلقائي:\n{ex.Message}\n\nبياناتك وفواتيرك آمنة ولم تتأثر.",
+                    "فشل التحديث التلقائي",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning,
+                    MessageBoxResult.OK,
+                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
+            }
+            finally
+            {
+                IsDownloadingUpdate = false;
+            }
+        }
+
+        [RelayCommand]
+        private void CancelUpdateDownload()
+        {
+            try { _updateCts?.Cancel(); } catch { }
         }
 
         [RelayCommand]
@@ -1052,12 +1291,13 @@ namespace DoubleShoter.ViewModels
 
             var sampleItems = new List<POSOrderItem>
             {
-                new POSOrderItem { ProductId = 1, NameAr = "كابتشينو دبل شوت", BasePrice = 14.00, Quantity = 1, Modifiers = "حليب شوفان, سكر وسط", Note = "ساخن جداً" },
+                new POSOrderItem { ProductId = 1, NameAr = "كابتشينو روما دبل", BasePrice = 14.00, Quantity = 1, Modifiers = "حليب شوفان, سكر وسط", Note = "ساخن جداً" },
                 new POSOrderItem { ProductId = 2, NameAr = "كريب شوكولاتة نوتيلا", BasePrice = 22.00, Quantity = 2, Modifiers = "موز, مكسرات" },
                 new POSOrderItem { ProductId = 3, NameAr = "شاي كرك مميز", BasePrice = 8.00, Quantity = 1, Note = "سكر خفيف" }
             };
 
-            var printWin = new DoubleShoter.Views.PrintReceiptView(7, 108, "كاشير تجريبي", sampleItems, 66.00, "طلب تجريبي لمعاينة الطباعة")
+            // Subtotal is 66.00, Discount is 5.00, so Net Total is 61.00
+            var printWin = new DoubleShoter.Views.PrintReceiptView(7, 108, "كاشير تجريبي", sampleItems, 61.00, "طلب تجريبي لمعاينة الطباعة")
             {
                 Discount = 5.00
             };
@@ -1105,7 +1345,7 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private void AddTable()
         {
-            if (string.IsNullOrWhiteSpace(NewTableNumberString) || !int.TryParse(NewTableNumberString, out int number) || number <= 0)
+            if (string.IsNullOrWhiteSpace(NewTableNumberString) || !DoubleShoter.Helpers.NumberParser.TryParseInt(NewTableNumberString, out int number) || number <= 0)
             {
                 MessageBox.Show("الرجاء إدخال رقم طاولة صحيح أكبر من 0");
                 return;
@@ -1120,6 +1360,7 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.AddTable(number);
+                _ = Services.SupabaseSyncService.Instance.SyncTablesToCloudAsync();
                 _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 NewTableNumberString = string.Empty;
                 LoadData();
@@ -1148,6 +1389,7 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.DeleteTable(table.Id);
+                _ = Services.SupabaseSyncService.Instance.SyncTablesToCloudAsync();
                 _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 LoadData();
                 MessageBox.Show("تم حذف الطاولة بنجاح.", "نجاح العملية", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
@@ -1229,10 +1471,10 @@ namespace DoubleShoter.ViewModels
             }
 
             var allUsers = DatabaseHelper.GetUsers();
-            var adminsCount = allUsers.Count(u => u.Role == "Admin");
+            var adminsCount = allUsers.Count(u => MainViewModel.IsAdminRole(u.Role));
 
             // Protect Primary Admin Hussein & prevent system lockout
-            if (user.Username.Contains("حسين") || (user.Role == "Admin" && adminsCount <= 1))
+            if (user.Username.Contains("حسين") || (MainViewModel.IsAdminRole(user.Role) && adminsCount <= 1))
             {
                 MessageBox.Show("لا يمكن حذف حساب المدير الرئيسي (حسين) لضمان أمان النظام وبقاء صلاحيات الإدارة.", "تنبيه أمان", MessageBoxButton.OK, MessageBoxImage.Warning, MessageBoxResult.OK, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
                 return;

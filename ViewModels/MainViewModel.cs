@@ -10,10 +10,18 @@ using DoubleShoter.Helpers;
 
 namespace DoubleShoter.ViewModels
 {
-    public partial class MainViewModel : ObservableObject
+    public partial class MainViewModel : ObservableObject, IDisposable
     {
         [ObservableProperty]
         private ObservableObject? _currentViewModel;
+
+        partial void OnCurrentViewModelChanging(ObservableObject? oldValue, ObservableObject? newValue)
+        {
+            if (oldValue is IDisposable disposable && !ReferenceEquals(oldValue, newValue))
+            {
+                try { disposable.Dispose(); } catch { }
+            }
+        }
 
         [ObservableProperty]
         [NotifyPropertyChangedFor(nameof(IsLoggedIn))]
@@ -59,13 +67,27 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty]
         private bool _isYoutubeMiniVisible = false;
 
+        [ObservableProperty]
+        private bool _isCloudConnected = false;
+
+        [ObservableProperty]
+        private string _cloudConnectionTooltip = "السحابة: جاري الاتصال...";
+
+        public static bool IsAdminRole(string? role) =>
+            !string.IsNullOrWhiteSpace(role) &&
+            (role.Trim().Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+             role.Trim() == "مدير النظام");
+
         public bool IsLoggedIn => CurrentUser != null;
-        public bool IsAdmin => CurrentUser?.Role == "Admin";
+        public bool IsAdmin => IsAdminRole(CurrentUser?.Role);
         public bool IsShiftActive => ActiveShift != null;
         public bool IsShiftMismatch => ActiveShift != null && CurrentUser != null && ActiveShift.CashierId != CurrentUser.Id;
 
         private System.Windows.Threading.DispatcherTimer? _timer;
         private int _weatherUpdateCounter = 0;
+        private bool _hasCheckedUpdatesThisSession = false;
+
+        public DoubleShoter.Services.UpdateReleaseInfo? LatestAvailableUpdate { get; set; }
 
         partial void OnActiveShiftChanged(Shift? value)
         {
@@ -82,6 +104,33 @@ namespace DoubleShoter.ViewModels
             if (value != null)
             {
                 _ = LoadWeatherAsync();
+                if (IsAdminRole(value.Role) && !_hasCheckedUpdatesThisSession)
+                {
+                    _hasCheckedUpdatesThisSession = true;
+                    _ = CheckForUpdatesSilentlyAsync();
+                }
+            }
+        }
+
+        private async Task CheckForUpdatesSilentlyAsync()
+        {
+            try
+            {
+                var result = await DoubleShoter.Services.AutoUpdateService.Instance.CheckForUpdateAsync();
+                if (result.Success && result.IsUpdateAvailable && result.ReleaseInfo != null)
+                {
+                    LatestAvailableUpdate = result.ReleaseInfo;
+                    Application.Current?.Dispatcher.Invoke(() =>
+                    {
+                        ToastManager.ShowInfo(
+                            $"يتوفر تحديث جديد للنظام (v{result.ReleaseInfo.Version})! افتح شاشة الإدارة ← الإعدادات للتثبيت بضغطة زر.",
+                            "تحديث متاح للنظام");
+                    });
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Silent update check skipped: {ex.Message}");
             }
         }
 
@@ -130,7 +179,13 @@ namespace DoubleShoter.ViewModels
             {
                 SettingsHelper.Load();
                 string selectedCity = SettingsHelper.Current.SelectedCity;
-                var weather = await Task.Run(() => DoubleShoter.Helpers.WeatherService.GetCurrentWeatherAsync("6da207b5bcaa4f1783b375dce50b7c5c", selectedCity));
+                string apiKey = Environment.GetEnvironmentVariable("ROMA_OWM_API_KEY") ?? string.Empty;
+                var weather = await Task.Run(() => DoubleShoter.Helpers.WeatherService.GetCurrentWeatherAsync(apiKey, selectedCity));
+                if (weather == null)
+                {
+                    IsWeatherVisible = false;
+                    return;
+                }
                 WeatherTemp = $"{weather.Temperature:F1}°م";
                 WeatherText = weather.Description;
                 WeatherIcon = weather.Emoji;
@@ -186,7 +241,58 @@ namespace DoubleShoter.ViewModels
 
             // Start at Login screen
             NavigateToLogin();
+
+            // Proactively sync latest menu, 14 categories, and staff PINs to Supabase on launch
+            _ = Task.Run(async () =>
+            {
+                await Task.Delay(1500);
+                await DoubleShoter.Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+            });
+
+            // Subscribe to live cloud sync status & waiter notifications
+            _isCloudConnected = DoubleShoter.Services.SupabaseSyncService.Instance.IsConnected;
+            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged += OnCloudConnectionChanged;
+            DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification += OnWaiterNotificationReceived;
         }
+
+        private void OnCloudConnectionChanged(bool connected)
+        {
+            Application.Current?.Dispatcher.BeginInvoke(() =>
+            {
+                IsCloudConnected = connected;
+                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            });
+        }
+
+        private void OnWaiterNotificationReceived(string waiterName, int tableNumber, string message)
+        {
+            string body = string.IsNullOrWhiteSpace(message)
+                ? $"طلب جديد على طاولة {tableNumber} من {waiterName}"
+                : message;
+            ToastManager.ShowInfo(body, $"🔔 طاولة {tableNumber} - {waiterName}");
+        }
+
+        public void Cleanup()
+        {
+            try
+            {
+                if (_timer != null)
+                {
+                    _timer.Stop();
+                    _timer = null;
+                }
+                DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged -= OnCloudConnectionChanged;
+                DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification -= OnWaiterNotificationReceived;
+                if (CurrentViewModel is IDisposable disposable)
+                {
+                    disposable.Dispose();
+                }
+            }
+            catch { }
+        }
+
+        public void Dispose() => Cleanup();
 
         private void CheckSystemResources()
         {
@@ -259,12 +365,22 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         public void NavigateToAdmin()
         {
+            if (!IsAdmin)
+            {
+                ToastManager.ShowWarning("هذه الشاشة مخصصة للإدارة فقط.", "صلاحيات الدخول");
+                return;
+            }
             CurrentViewModel = new AdminViewModel(this);
         }
 
         [RelayCommand]
         public void NavigateToReports()
         {
+            if (!IsAdmin)
+            {
+                ToastManager.ShowWarning("شاشة التقارير مخصصة للإدارة فقط.", "صلاحيات الدخول");
+                return;
+            }
             CurrentViewModel = new ReportsViewModel(this);
         }
 
@@ -383,15 +499,19 @@ namespace DoubleShoter.ViewModels
 
             try
             {
-                // Check if there are active tables
+                // Check if there are active tables or active takeaway orders
                 var tables = DatabaseHelper.GetTables();
-                if (tables.Any(t => t.Status == "Occupied"))
+                var activeTablesCount = tables.Count(t => t.Status == "Occupied");
+                var activeTakeawayCount = DatabaseHelper.GetActiveTakeawayOrders().Count;
+                if (activeTablesCount > 0 || activeTakeawayCount > 0)
                 {
-                    var activeTablesCount = tables.Count(t => t.Status == "Occupied");
+                    var openParts = new System.Collections.Generic.List<string>();
+                    if (activeTablesCount > 0) openParts.Add($"{activeTablesCount} طاولة مفتوحة");
+                    if (activeTakeawayCount > 0) openParts.Add($"{activeTakeawayCount} طلب سفري نشط");
                     var warningResult = MessageBox.Show(
-                        $"⚠️ تنبيه: هناك {activeTablesCount} طاولة مفتوحة حالياً ولها طلبات نشطة.\n\n" +
-                        "هل تريد الاستمرار في إغلاق الوردية وترحيل هذه الطاولات للوردية التالية؟",
-                        "تأكيد إغلاق الوردية مع وجود طاولات مفتوحة",
+                        $"⚠️ تنبيه: هناك {string.Join(" و ", openParts)} حالياً.\n\n" +
+                        "هل تريد الاستمرار في إغلاق الوردية وترحيل هذه الطلبات للوردية التالية؟",
+                        "تأكيد إغلاق الوردية مع وجود طلبات مفتوحة",
                         MessageBoxButton.YesNo,
                         MessageBoxImage.Warning,
                         MessageBoxResult.No,
@@ -470,14 +590,16 @@ namespace DoubleShoter.ViewModels
                         return;
                     }
 
-                    double discrepancy = endingCash - expectedEndingCash;
+                    double discrepancy = Math.Round(endingCash - expectedEndingCash, 2);
                     DatabaseHelper.CloseShift(ActiveShift.Id, endingCash, expectedEndingCash, discrepancy);
                     
-                    string discMsg = discrepancy == 0 ? "متطابق تماماً" : 
+                    string discMsg = Math.Abs(discrepancy) < 0.01 ? "متطابق تماماً" : 
                                      discrepancy < 0 ? $"عجز بقيمة {Math.Abs(discrepancy):F2} ₪" : 
                                                        $"زيادة بقيمة {discrepancy:F2} ₪";
 
-                    DatabaseHelper.LogAction(CurrentUser?.Id ?? 1, CurrentUser?.Username ?? "موظف", "إغلاق الوردية", $"تم إغلاق الوردية رقم {ActiveShift.Id} للموظف ({CurrentUser?.Username}). المدة: {durationText}. المتوقع: {expectedEndingCash:F2} ₪، الفعلي: {endingCash:F2} ₪، الفارق: {discrepancy:F2} ₪ ({discMsg})");
+                    string shiftOwner = string.IsNullOrWhiteSpace(ActiveShiftCashierName) ? (CurrentUser?.Username ?? "موظف") : ActiveShiftCashierName;
+                    string closedBy = CurrentUser?.Username ?? "موظف";
+                    DatabaseHelper.LogAction(CurrentUser?.Id ?? 1, closedBy, "إغلاق الوردية", $"تم إغلاق الوردية رقم {ActiveShift.Id} (صاحب الوردية: {shiftOwner}، أُغلقت بواسطة: {closedBy}). المدة: {durationText}. المتوقع: {expectedEndingCash:F2} ₪، الفعلي: {endingCash:F2} ₪، الفارق: {discrepancy:F2} ₪ ({discMsg})");
 
                     // Run archiving and database optimization in background task silently
                     Task.Run(() =>

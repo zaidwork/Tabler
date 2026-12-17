@@ -16,12 +16,41 @@ namespace DoubleShoter.Models
     public class Product
     {
         public int Id { get; set; }
-        public string NameAr { get; set; } = string.Empty;
+
+        private string _nameAr = string.Empty;
+        public string NameAr
+        {
+            get => _nameAr;
+            set
+            {
+                if (_nameAr != value)
+                {
+                    _nameAr = value ?? string.Empty;
+                    _normalizedSearchText = null;
+                }
+            }
+        }
+
         public int CategoryId { get; set; }
         public double Price { get; set; }
         public string Unit { get; set; } = "Pieces"; // "Grams", "ml", "Pieces"
         public string ModifiersJson { get; set; } = "[]"; // List of modifiers, e.g. ["سكر وسط", "بدون سكر", "حليب إضافي"]
-        public string SizesJson { get; set; } = "[]"; // List of sizes JSON, e.g. [{"name":"M","price":8},{"name":"L","price":12}]
+
+        private string _sizesJson = "[]";
+        private string? _cachedSizesSource;
+        private List<ProductSize>? _cachedSizes;
+
+        public string SizesJson
+        {
+            get => _sizesJson;
+            set
+            {
+                _sizesJson = value ?? "[]";
+                _cachedSizes = null;
+                _cachedSizesSource = null;
+            }
+        }
+
         public bool IsArchived { get; set; }
         public string RecipeJson { get; set; } = "{}"; // JSON dictionary mapping ingredientId (int) to double quantity
         public string? ImagePath { get; set; }
@@ -31,19 +60,31 @@ namespace DoubleShoter.Models
         {
             get
             {
-                if (string.IsNullOrWhiteSpace(SizesJson)) return new List<ProductSize>();
+                if (_cachedSizes != null && _cachedSizesSource == _sizesJson)
+                    return _cachedSizes;
+
+                if (string.IsNullOrWhiteSpace(_sizesJson))
+                {
+                    _cachedSizes = new List<ProductSize>();
+                    _cachedSizesSource = _sizesJson;
+                    return _cachedSizes;
+                }
                 try
                 {
-                    return JsonSerializer.Deserialize<List<ProductSize>>(SizesJson) ?? new List<ProductSize>();
+                    _cachedSizes = JsonSerializer.Deserialize<List<ProductSize>>(_sizesJson) ?? new List<ProductSize>();
                 }
                 catch
                 {
-                    return new List<ProductSize>();
+                    _cachedSizes = new List<ProductSize>();
                 }
+                _cachedSizesSource = _sizesJson;
+                return _cachedSizes;
             }
             set
             {
-                SizesJson = JsonSerializer.Serialize(value ?? new List<ProductSize>());
+                _cachedSizes = value ?? new List<ProductSize>();
+                _sizesJson = JsonSerializer.Serialize(_cachedSizes);
+                _cachedSizesSource = _sizesJson;
             }
         }
 

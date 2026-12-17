@@ -1,8 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -22,18 +25,37 @@ namespace DoubleShoter.Services
 
         private readonly HttpClient _http;
         private CancellationTokenSource? _cts;
-        private bool _isRunning = false;
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DateTime> _localCashierEditTimes = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, DateTime> _freedTableCooldowns = new();
-        private readonly System.Collections.Concurrent.ConcurrentDictionary<int, string> _syncedOrderFingerprints = new();
+        private volatile bool _isRunning = false;
+        private readonly SemaphoreSlim _pushMenuLock = new(1, 1);
 
+        private readonly ConcurrentDictionary<int, DateTime> _localCashierEditTimes = new();
+        private readonly ConcurrentDictionary<int, DateTime> _freedTableCooldowns = new();
+        private readonly ConcurrentDictionary<int, string> _syncedOrderFingerprints = new();
+        private readonly ConcurrentDictionary<long, int> _printJobFailures = new();
+        private readonly ConcurrentDictionary<long, DateTime> _printedJobIds = new();
+
+        private bool _isConnected = false;
+        public bool IsConnected
+        {
+            get => _isConnected;
+            private set
+            {
+                if (_isConnected != value)
+                {
+                    _isConnected = value;
+                    ConnectionStatusChanged?.Invoke(_isConnected);
+                }
+            }
+        }
+
+        public event Action<bool>? ConnectionStatusChanged;
         public event Action<string, int, string>? OnWaiterOrderNotification;
 
         private SupabaseSyncService()
         {
             _http = new HttpClient
             {
-                Timeout = TimeSpan.FromSeconds(5)
+                Timeout = TimeSpan.FromSeconds(8)
             };
         }
 
@@ -42,41 +64,95 @@ namespace DoubleShoter.Services
             if (_isRunning) return;
             _isRunning = true;
             _cts = new CancellationTokenSource();
-            Task.Run(() => BackgroundSyncLoop(_cts.Token));
+            _ = Task.Run(() => BackgroundSyncLoop(_cts.Token));
         }
 
         public void Stop()
         {
             _isRunning = false;
-            _cts?.Cancel();
+            try { _cts?.Cancel(); } catch { }
+        }
+
+        public static string ComputeWaiterPinHash(string pin)
+        {
+            string normalized = NumberParser.NormalizeDigits((pin ?? string.Empty).Trim());
+            byte[] bytes = SHA256.HashData(Encoding.UTF8.GetBytes("roma_pin_v1:" + normalized));
+            return Convert.ToHexString(bytes).ToLowerInvariant();
+        }
+
+        public static string ComputeOrderFingerprint(int tableNumber, double total, double discount, string? notes, string itemsJson)
+        {
+            string raw = string.Format(
+                CultureInfo.InvariantCulture,
+                "{0}|{1:F2}|{2:F2}|{3}|{4}",
+                tableNumber,
+                Math.Round(total, 2),
+                Math.Round(discount, 2),
+                notes ?? string.Empty,
+                itemsJson ?? "[]");
+            byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(raw));
+            return Convert.ToHexString(hash);
         }
 
         private async Task BackgroundSyncLoop(CancellationToken ct)
         {
-            // Initial delay on startup
-            await Task.Delay(2000, ct).ConfigureAwait(false);
-
-            // Initial Menu Push
-            await PushMenuToCloudAsync().ConfigureAwait(false);
-
-            while (!ct.IsCancellationRequested && _isRunning)
+            try
             {
-                try
-                {
-                    if (IsConfigured())
-                    {
-                        await PollNotificationsAsync().ConfigureAwait(false);
-                        await PollActiveOrdersAsync().ConfigureAwait(false);
-                        await PollPrintJobsAsync().ConfigureAwait(false);
-                    }
-                }
-                catch
-                {
-                    // Network or timeout error: seamlessly ignore and continue local operations
-                }
+                // Initial delay on startup
+                await Task.Delay(2000, ct).ConfigureAwait(false);
 
-                // Poll interval: 3 seconds for near-instant responsiveness
-                await Task.Delay(3000, ct).ConfigureAwait(false);
+                // Initial Menu & Tables Push
+                await PushMenuToCloudAsync().ConfigureAwait(false);
+
+                while (!ct.IsCancellationRequested && _isRunning)
+                {
+                    try
+                    {
+                        if (IsConfigured())
+                        {
+                            bool okNotif = await PollNotificationsAsync(ct).ConfigureAwait(false);
+                            bool okOrders = await PollActiveOrdersAsync(ct).ConfigureAwait(false);
+                            bool okPrint = await PollPrintJobsAsync(ct).ConfigureAwait(false);
+                            IsConnected = okNotif && okOrders && okPrint;
+                        }
+                        else
+                        {
+                            IsConnected = false;
+                        }
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        break;
+                    }
+                    catch (Exception ex)
+                    {
+                        IsConnected = false;
+                        System.Diagnostics.Debug.WriteLine($"BackgroundSyncLoop cycle error: {ex.Message}");
+                    }
+
+                    // Prune old printed job cache entries (older than 2 hours)
+                    PrunePrintedJobCache();
+
+                    // Poll interval: 3 seconds for near-instant responsiveness
+                    await Task.Delay(3000, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // Normal shutdown
+            }
+        }
+
+        private void PrunePrintedJobCache()
+        {
+            if (_printedJobIds.Count <= 100) return;
+            var cutoff = DateTime.UtcNow.AddHours(-2);
+            foreach (var kv in _printedJobIds)
+            {
+                if (kv.Value < cutoff)
+                {
+                    _printedJobIds.TryRemove(kv.Key, out _);
+                }
             }
         }
 
@@ -90,13 +166,13 @@ namespace DoubleShoter.Services
                    !url.Contains("YOUR-PROJECT", StringComparison.OrdinalIgnoreCase);
         }
 
-        private HttpRequestMessage CreateRequest(HttpMethod method, string endpoint, object? body = null)
+        private HttpRequestMessage CreateRequest(HttpMethod method, string endpoint, object? body = null, bool preferMinimal = false)
         {
             var url = SettingsHelper.Current.SupabaseUrl.TrimEnd('/') + "/rest/v1/" + endpoint;
             var req = new HttpRequestMessage(method, url);
             req.Headers.Add("apikey", SettingsHelper.Current.SupabaseAnonKey);
             req.Headers.Add("Authorization", "Bearer " + SettingsHelper.Current.SupabaseAnonKey);
-            req.Headers.Add("Prefer", "return=representation");
+            req.Headers.Add("Prefer", preferMinimal ? "return=minimal" : "return=representation");
 
             if (body != null)
             {
@@ -109,8 +185,16 @@ namespace DoubleShoter.Services
         public async Task PushMenuToCloudAsync()
         {
             if (!IsConfigured()) return;
+
+            if (!await _pushMenuLock.WaitAsync(0).ConfigureAwait(false))
+            {
+                // Another push is already in flight; skip redundant burst
+                return;
+            }
+
             try
             {
+                // NEVER force-overwrite or reset local menu here! Respect owner customizations & archives.
                 var categories = DatabaseHelper.GetCategories();
                 var products = DatabaseHelper.GetProducts(false); // only active products
 
@@ -118,7 +202,8 @@ namespace DoubleShoter.Services
                 {
                     id = c.Id,
                     nameAr = c.NameAr,
-                    icon = c.Icon
+                    icon = c.Icon,
+                    imagePath = ResolveCloudImage(c.ImagePath)
                 }).ToList();
 
                 var productDtos = products.Select(p => new
@@ -133,15 +218,16 @@ namespace DoubleShoter.Services
                     modifiers = ParseModifiersList(p.ModifiersJson)
                 }).ToList();
 
+                // Publish staff allowed on Garson (Waiters + Admins, NEVER Cashiers, and NEVER plaintext PINs!)
                 var users = DatabaseHelper.GetUsers();
                 var waiterDtos = users
-                    .Where(u => u.Role == "Waiter" || u.Role == "جارسون")
+                    .Where(u => !string.IsNullOrWhiteSpace(u.Pin) && IsAllowedOnGarson(u.Role))
                     .Select(u => new
                     {
                         id = u.Id,
                         name = u.Username,
-                        pin = u.Pin,
-                        role = "Waiter"
+                        pinHash = ComputeWaiterPinHash(u.Pin),
+                        role = u.Role
                     }).ToList();
 
                 var menuPayload = new
@@ -152,13 +238,64 @@ namespace DoubleShoter.Services
                     updated_at = DateTime.UtcNow
                 };
 
-                using var req = CreateRequest(new HttpMethod("PATCH"), "omerta_menu?id=eq.1", menuPayload);
+                using var req = CreateRequest(HttpMethod.Patch, "omerta_menu?id=eq.1", menuPayload, preferMinimal: true);
                 using var res = await _http.SendAsync(req).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode)
+                {
+                    System.Diagnostics.Debug.WriteLine($"PushMenuToCloudAsync HTTP {(int)res.StatusCode}");
+                }
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore cloud sync error
+                System.Diagnostics.Debug.WriteLine($"PushMenuToCloudAsync failed: {ex.Message}");
             }
+            finally
+            {
+                _pushMenuLock.Release();
+            }
+        }
+
+        public async Task SyncTablesToCloudAsync()
+        {
+            if (!IsConfigured()) return;
+            try
+            {
+                var localTables = DatabaseHelper.GetTables();
+                if (localTables.Count == 0) return;
+
+                var now = DateTime.UtcNow;
+                var tableRows = localTables.Select(t => new
+                {
+                    id = t.Number,
+                    number = t.Number,
+                    status = t.Status == "Occupied" ? "Occupied" : "Available",
+                    updated_at = now
+                }).ToList();
+
+                using var upsertReq = CreateRequest(HttpMethod.Post, "omerta_tables?on_conflict=id", tableRows, preferMinimal: true);
+                upsertReq.Headers.Remove("Prefer");
+                upsertReq.Headers.Add("Prefer", "resolution=merge-duplicates,return=minimal");
+                using var upsertRes = await _http.SendAsync(upsertReq).ConfigureAwait(false);
+                if (!upsertRes.IsSuccessStatusCode)
+                {
+                    System.Diagnostics.Debug.WriteLine($"SyncTablesToCloudAsync upsert HTTP {(int)upsertRes.StatusCode}");
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"SyncTablesToCloudAsync failed: {ex.Message}");
+            }
+        }
+
+        private static bool IsAllowedOnGarson(string? role)
+        {
+            if (string.IsNullOrWhiteSpace(role)) return false;
+            string r = role.Trim();
+            return r.Equals("Waiter", StringComparison.OrdinalIgnoreCase) ||
+                   r == "جارسون" ||
+                   r == "جرسون" ||
+                   r.Equals("Admin", StringComparison.OrdinalIgnoreCase) ||
+                   r == "مدير النظام";
         }
 
         private static string? ResolveCloudImage(string? imagePath)
@@ -176,49 +313,7 @@ namespace DoubleShoter.Services
                 return imagePath;
             }
 
-            // Local file on PC: convert to compact base64 if exists and <= 1.5MB
-            try
-            {
-                string? fullPath = null;
-                if (Path.IsPathRooted(imagePath) && File.Exists(imagePath))
-                {
-                    fullPath = imagePath;
-                }
-                else
-                {
-                    string p1 = Path.Combine(AppPaths.AppDataFolder, imagePath);
-                    if (File.Exists(p1)) fullPath = p1;
-                    else
-                    {
-                        string p2 = Path.Combine(AppPaths.ImagesPath, imagePath);
-                        if (File.Exists(p2)) fullPath = p2;
-                        else
-                        {
-                            string fn = Path.GetFileName(imagePath);
-                            if (!string.IsNullOrEmpty(fn))
-                            {
-                                string p3 = Path.Combine(AppPaths.ImagesPath, fn);
-                                if (File.Exists(p3)) fullPath = p3;
-                            }
-                        }
-                    }
-                }
-
-                if (fullPath != null && File.Exists(fullPath))
-                {
-                    var fi = new FileInfo(fullPath);
-                    if (fi.Length <= 1536 * 1024) // <= 1.5MB
-                    {
-                        byte[] bytes = File.ReadAllBytes(fullPath);
-                        string ext = Path.GetExtension(fullPath).TrimStart('.').ToLowerInvariant();
-                        string mime = ext == "png" ? "image/png" : (ext == "webp" ? "image/webp" : (ext == "gif" ? "image/gif" : "image/jpeg"));
-                        return $"data:{mime};base64,{Convert.ToBase64String(bytes)}";
-                    }
-                }
-            }
-            catch { }
-
-            return null;
+            return Path.GetFileName(imagePath.Trim());
         }
 
         private static List<string> ParseModifiersList(string? jsonOrCsv)
@@ -243,7 +338,7 @@ namespace DoubleShoter.Services
 
         public async Task FreeTableInCloudAsync(int tableId, int tableNumber, int? orderId = null, string orderStatus = "Paid")
         {
-            if (!IsConfigured()) return;
+            if (!IsConfigured() || tableNumber <= 0) return;
             try
             {
                 var now = DateTime.UtcNow;
@@ -257,8 +352,8 @@ namespace DoubleShoter.Services
                     status = orderStatus,
                     updated_at = now
                 };
-                using var reqOrder = CreateRequest(new HttpMethod("PATCH"), $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active", orderUpdate);
-                await _http.SendAsync(reqOrder).ConfigureAwait(false);
+                using var reqOrder = CreateRequest(HttpMethod.Patch, $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active", orderUpdate, preferMinimal: true);
+                using var resOrder = await _http.SendAsync(reqOrder).ConfigureAwait(false);
 
                 // 2. Mark table as Available in Cloud
                 var tableUpdate = new
@@ -268,8 +363,8 @@ namespace DoubleShoter.Services
                     occupied_since = (object?)null,
                     updated_at = now
                 };
-                using var reqTable = CreateRequest(new HttpMethod("PATCH"), $"omerta_tables?number=eq.{tableNumber}", tableUpdate);
-                await _http.SendAsync(reqTable).ConfigureAwait(false);
+                using var reqTable = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{tableNumber}", tableUpdate, preferMinimal: true);
+                using var resTable = await _http.SendAsync(reqTable).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -279,7 +374,8 @@ namespace DoubleShoter.Services
 
         public async Task SyncOrderToCloudAsync(int tableId, int tableNumber, string cashierOrWaiterName, List<OrderItem> items, double total, double discount, string? notes)
         {
-            if (!IsConfigured()) return;
+            // Never sync takeaway orders (tableNumber <= 0) to omerta_orders
+            if (!IsConfigured() || tableNumber <= 0) return;
             try
             {
                 var itemsDto = items.Select(i => new
@@ -295,12 +391,11 @@ namespace DoubleShoter.Services
                 }).ToList();
 
                 _localCashierEditTimes[tableNumber] = DateTime.UtcNow;
-                string jsonPayload = JsonSerializer.Serialize(itemsDto);
-                string fingerprint = $"{tableNumber}_{total}_{jsonPayload}_{notes}";
-                _syncedOrderFingerprints[tableNumber] = fingerprint;
+                string itemsSerialized = JsonSerializer.Serialize(itemsDto);
+                _syncedOrderFingerprints[tableNumber] = ComputeOrderFingerprint(tableNumber, total, discount, notes, itemsSerialized);
 
                 // 1. Check if active order exists for this table in Supabase
-                using var checkReq = CreateRequest(HttpMethod.Get, $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active&select=id");
+                using var checkReq = CreateRequest(HttpMethod.Get, $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active&select=id&order=updated_at.desc&limit=1");
                 using var checkRes = await _http.SendAsync(checkReq).ConfigureAwait(false);
                 long existingCloudOrderId = 0;
                 if (checkRes.IsSuccessStatusCode)
@@ -313,46 +408,56 @@ namespace DoubleShoter.Services
                     }
                 }
 
+                var now = DateTime.UtcNow;
                 if (existingCloudOrderId > 0)
                 {
                     var updatePayload = new
                     {
                         items_json = itemsDto,
-                        total_amount = total,
-                        discount = discount,
+                        total_amount = Math.Round(Math.Max(0, total), 2),
+                        discount = Math.Round(Math.Max(0, discount), 2),
                         notes = notes ?? "",
                         waiter_name = cashierOrWaiterName,
-                        updated_at = DateTime.UtcNow
+                        updated_at = now
                     };
-                    using var patchReq = CreateRequest(new HttpMethod("PATCH"), $"omerta_orders?id=eq.{existingCloudOrderId}", updatePayload);
-                    await _http.SendAsync(patchReq).ConfigureAwait(false);
+                    using var patchReq = CreateRequest(HttpMethod.Patch, $"omerta_orders?id=eq.{existingCloudOrderId}", updatePayload, preferMinimal: true);
+                    using var patchRes = await _http.SendAsync(patchReq).ConfigureAwait(false);
+
+                    // Update table status WITHOUT resetting occupied_since
+                    var tableUpdate = new
+                    {
+                        status = "Occupied",
+                        updated_at = now
+                    };
+                    using var tableReq = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{tableNumber}", tableUpdate, preferMinimal: true);
+                    using var tableRes = await _http.SendAsync(tableReq).ConfigureAwait(false);
                 }
                 else
                 {
                     var insertPayload = new
                     {
-                        table_id = tableId,
+                        table_id = tableNumber,
                         table_number = tableNumber,
                         waiter_name = cashierOrWaiterName,
                         items_json = itemsDto,
-                        total_amount = total,
-                        discount = discount,
+                        total_amount = Math.Round(Math.Max(0, total), 2),
+                        discount = Math.Round(Math.Max(0, discount), 2),
                         notes = notes ?? "",
                         status = "Active"
                     };
-                    using var insertReq = CreateRequest(HttpMethod.Post, "omerta_orders", insertPayload);
-                    await _http.SendAsync(insertReq).ConfigureAwait(false);
-                }
+                    using var insertReq = CreateRequest(HttpMethod.Post, "omerta_orders", insertPayload, preferMinimal: true);
+                    using var insertRes = await _http.SendAsync(insertReq).ConfigureAwait(false);
 
-                // 2. Mark table as Occupied in omerta_tables
-                var tableUpdate = new
-                {
-                    status = "Occupied",
-                    occupied_since = DateTime.UtcNow,
-                    updated_at = DateTime.UtcNow
-                };
-                using var tableReq = CreateRequest(new HttpMethod("PATCH"), $"omerta_tables?number=eq.{tableNumber}", tableUpdate);
-                await _http.SendAsync(tableReq).ConfigureAwait(false);
+                    // Newly occupied table: set occupied_since once
+                    var tableUpdate = new
+                    {
+                        status = "Occupied",
+                        occupied_since = now,
+                        updated_at = now
+                    };
+                    using var tableReq = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{tableNumber}", tableUpdate, preferMinimal: true);
+                    using var tableRes = await _http.SendAsync(tableReq).ConfigureAwait(false);
+                }
             }
             catch (Exception ex)
             {
@@ -362,7 +467,7 @@ namespace DoubleShoter.Services
 
         public async Task OccupyTableInCloudAsync(int tableId, int tableNumber, int orderId, double total)
         {
-            if (!IsConfigured()) return;
+            if (!IsConfigured() || tableNumber <= 0) return;
             try
             {
                 var tableUpdate = new
@@ -372,21 +477,165 @@ namespace DoubleShoter.Services
                     occupied_since = DateTime.UtcNow,
                     updated_at = DateTime.UtcNow
                 };
-                using var reqTable = CreateRequest(new HttpMethod("PATCH"), $"omerta_tables?number=eq.{tableNumber}", tableUpdate);
-                await _http.SendAsync(reqTable).ConfigureAwait(false);
+                using var reqTable = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{tableNumber}", tableUpdate, preferMinimal: true);
+                using var resTable = await _http.SendAsync(reqTable).ConfigureAwait(false);
             }
             catch { }
         }
 
-        private async Task PollNotificationsAsync()
+        public async Task TransferTableInCloudAsync(int sourceTableId, int sourceTableNum, int targetTableId, int targetTableNum, int orderId, string cashierName)
+        {
+            if (!IsConfigured() || sourceTableNum <= 0 || targetTableNum <= 0) return;
+            try
+            {
+                var now = DateTime.UtcNow;
+                _freedTableCooldowns[sourceTableNum] = now;
+                _localCashierEditTimes[sourceTableNum] = now;
+                _localCashierEditTimes[targetTableNum] = now;
+
+                // 1. Free source table in Cloud
+                var sourceTableUpdate = new
+                {
+                    status = "Available",
+                    current_order_id = (object?)null,
+                    occupied_since = (object?)null,
+                    updated_at = now
+                };
+                using var reqSrc = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{sourceTableNum}", sourceTableUpdate, preferMinimal: true);
+                using var resSrc = await _http.SendAsync(reqSrc).ConfigureAwait(false);
+
+                // 2. Occupy target table in Cloud
+                var targetTableUpdate = new
+                {
+                    status = "Occupied",
+                    current_order_id = orderId,
+                    occupied_since = now,
+                    updated_at = now
+                };
+                using var reqTgt = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{targetTableNum}", targetTableUpdate, preferMinimal: true);
+                using var resTgt = await _http.SendAsync(reqTgt).ConfigureAwait(false);
+
+                // 3. Move active order to target table_number in Cloud
+                var orderUpdate = new
+                {
+                    table_id = targetTableNum,
+                    table_number = targetTableNum,
+                    updated_at = now
+                };
+                using var reqOrder = CreateRequest(HttpMethod.Patch, $"omerta_orders?table_number=eq.{sourceTableNum}&status=eq.Active", orderUpdate, preferMinimal: true);
+                using var resOrder = await _http.SendAsync(reqOrder).ConfigureAwait(false);
+
+                // 4. Log audit in Cloud
+                var audit = new
+                {
+                    user_name = cashierName,
+                    action = "نقل طاولة",
+                    table_number = targetTableNum,
+                    details = $"تم نقل الطلب من طاولة {sourceTableNum} إلى طاولة {targetTableNum}"
+                };
+                using var reqAudit = CreateRequest(HttpMethod.Post, "omerta_audit_logs", audit, preferMinimal: true);
+                using var resAudit = await _http.SendAsync(reqAudit).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error in TransferTableInCloudAsync: {ex.Message}");
+            }
+        }
+
+        public async Task MergeTablesInCloudAsync(
+            int sourceTableId,
+            int sourceTableNum,
+            int targetTableId,
+            int targetTableNum,
+            int sourceOrderId,
+            int targetOrderId,
+            List<OrderItem> mergedItems,
+            double newTotal,
+            string cashierName,
+            double newDiscount = 0,
+            string? notes = null)
+        {
+            if (!IsConfigured() || sourceTableNum <= 0 || targetTableNum <= 0) return;
+            try
+            {
+                var now = DateTime.UtcNow;
+                _freedTableCooldowns[sourceTableNum] = now;
+                _localCashierEditTimes[sourceTableNum] = now;
+                _localCashierEditTimes[targetTableNum] = now;
+
+                // 1. Free source table in Cloud
+                var sourceTableUpdate = new
+                {
+                    status = "Available",
+                    current_order_id = (object?)null,
+                    occupied_since = (object?)null,
+                    updated_at = now
+                };
+                using var reqSrc = CreateRequest(HttpMethod.Patch, $"omerta_tables?number=eq.{sourceTableNum}", sourceTableUpdate, preferMinimal: true);
+                using var resSrc = await _http.SendAsync(reqSrc).ConfigureAwait(false);
+
+                // 2. Mark source order as Merged in Cloud
+                var srcOrderUpdate = new
+                {
+                    status = "Merged",
+                    updated_at = now
+                };
+                using var reqSrcOrder = CreateRequest(HttpMethod.Patch, $"omerta_orders?table_number=eq.{sourceTableNum}&status=eq.Active", srcOrderUpdate, preferMinimal: true);
+                using var resSrcOrder = await _http.SendAsync(reqSrcOrder).ConfigureAwait(false);
+
+                // 3. Update target order with merged items, preserved discount, and merged notes
+                var itemsDto = mergedItems.Select(i => new
+                {
+                    productId = i.ProductId,
+                    nameAr = i.NameAr,
+                    quantity = i.Quantity,
+                    unitPrice = i.Price,
+                    price = i.Price,
+                    modifiers = ParseModifiersList(i.Modifiers),
+                    sizeName = string.IsNullOrEmpty(i.SelectedSize) ? null : i.SelectedSize,
+                    note = string.IsNullOrEmpty(i.Note) ? null : i.Note
+                }).ToList();
+
+                _syncedOrderFingerprints[targetTableNum] = ComputeOrderFingerprint(
+                    targetTableNum, newTotal, newDiscount, notes, JsonSerializer.Serialize(itemsDto));
+
+                var tgtOrderUpdate = new
+                {
+                    items_json = itemsDto,
+                    total_amount = Math.Round(Math.Max(0, newTotal), 2),
+                    discount = Math.Round(Math.Max(0, newDiscount), 2),
+                    notes = notes ?? "",
+                    updated_at = now
+                };
+                using var reqTgtOrder = CreateRequest(HttpMethod.Patch, $"omerta_orders?table_number=eq.{targetTableNum}&status=eq.Active", tgtOrderUpdate, preferMinimal: true);
+                using var resTgtOrder = await _http.SendAsync(reqTgtOrder).ConfigureAwait(false);
+
+                // 4. Log audit in Cloud
+                var audit = new
+                {
+                    user_name = cashierName,
+                    action = "دمج طاولات",
+                    table_number = targetTableNum,
+                    details = $"تم دمج طلب طاولة {sourceTableNum} مع طاولة {targetTableNum}"
+                };
+                using var reqAudit = CreateRequest(HttpMethod.Post, "omerta_audit_logs", audit, preferMinimal: true);
+                using var resAudit = await _http.SendAsync(reqAudit).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error in MergeTablesInCloudAsync: {ex.Message}");
+            }
+        }
+
+        private async Task<bool> PollNotificationsAsync(CancellationToken ct)
         {
             try
             {
-                using var req = CreateRequest(HttpMethod.Get, "omerta_notifications?is_read=eq.false&order=created_at.asc&limit=10");
-                using var res = await _http.SendAsync(req).ConfigureAwait(false);
-                if (!res.IsSuccessStatusCode) return;
+                using var req = CreateRequest(HttpMethod.Get, "omerta_notifications?is_read=eq.false&order=created_at.asc&limit=20");
+                using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) return false;
 
-                string json = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                string json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
@@ -399,9 +648,9 @@ namespace DoubleShoter.Services
                         string waiterName = elem.TryGetProperty("waiter_name", out var wProp) ? (wProp.GetString() ?? "جارسون") : "جارسون";
                         string message = elem.TryGetProperty("message", out var mProp) ? (mProp.GetString() ?? "") : "";
 
-                        // Mark as read in Supabase
-                        using var markReq = CreateRequest(new HttpMethod("PATCH"), $"omerta_notifications?id=eq.{id}", new { is_read = true });
-                        _ = _http.SendAsync(markReq);
+                        // AWAIT mark-as-read before disposing markReq!
+                        using var markReq = CreateRequest(HttpMethod.Patch, $"omerta_notifications?id=eq.{id}", new { is_read = true }, preferMinimal: true);
+                        using var markRes = await _http.SendAsync(markReq, ct).ConfigureAwait(false);
 
                         // Trigger UI Notification & Sound on Main thread
                         Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
@@ -411,46 +660,60 @@ namespace DoubleShoter.Services
                         }));
                     }
                 }
+                return true;
             }
-            catch
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // Ignore
+                throw;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"PollNotificationsAsync error: {ex.Message}");
+                return false;
             }
         }
 
-
-        private async Task PollActiveOrdersAsync()
+        private async Task<bool> PollActiveOrdersAsync(CancellationToken ct)
         {
             try
             {
-                // 1. Sync Active Orders
-                using var req = CreateRequest(HttpMethod.Get, "omerta_orders?status=eq.Active&order=updated_at.desc&limit=20");
-                using var res = await _http.SendAsync(req).ConfigureAwait(false);
-                if (!res.IsSuccessStatusCode) return;
+                // 1. Sync ALL Active Orders (limit=200 eliminates silent 20-order truncation)
+                using var req = CreateRequest(HttpMethod.Get, "omerta_orders?status=eq.Active&order=updated_at.desc&limit=200");
+                using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) return false;
 
-                string json = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                string json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
                 var tables = DatabaseHelper.GetTables();
                 var activeTableNumbers = new HashSet<int>();
+                var seenTablesThisPoll = new HashSet<int>();
 
                 if (root.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var elem in root.EnumerateArray())
                     {
-                        int tableNumber = elem.GetProperty("table_number").GetInt32();
+                        int tableNumber = elem.TryGetProperty("table_number", out var tnProp) ? tnProp.GetInt32() : 0;
+                        if (tableNumber <= 0) continue; // Ignore any legacy table_number=0 takeaway leak
+
+                        if (!seenTablesThisPoll.Add(tableNumber))
+                        {
+                            continue;
+                        }
+
                         string waiterName = elem.TryGetProperty("waiter_name", out var wProp) ? (wProp.GetString() ?? "جارسون") : "جارسون";
-                        string itemsJson = elem.GetProperty("items_json").GetRawText();
-                        double total = elem.GetProperty("total_amount").GetDouble();
+                        string itemsJson = elem.TryGetProperty("items_json", out var ijProp) ? ijProp.GetRawText() : "[]";
+                        double total = elem.TryGetProperty("total_amount", out var taProp) && taProp.ValueKind == JsonValueKind.Number ? taProp.GetDouble() : 0;
+                        double discount = elem.TryGetProperty("discount", out var dProp) && dProp.ValueKind == JsonValueKind.Number ? dProp.GetDouble() : 0;
                         string orderNotes = elem.TryGetProperty("notes", out var nProp) ? (nProp.GetString() ?? "") : "";
                         string updatedAt = elem.TryGetProperty("updated_at", out var upProp) ? (upProp.GetString() ?? "") : "";
 
-                        // 🛡️ 1. Check Freed Table Cooldown: NEVER re-open a table that was recently paid/freed!
+                        // 🛡️ 1. Check Freed Table Cooldown: NEVER re-open a table that was recently paid/freed locally!
                         if (_freedTableCooldowns.TryGetValue(tableNumber, out var freedTime))
                         {
                             bool isNewerOrder = false;
-                            if (!string.IsNullOrEmpty(updatedAt) && DateTime.TryParse(updatedAt, null, System.Globalization.DateTimeStyles.AdjustToUniversal, out var cloudTime))
+                            if (!string.IsNullOrEmpty(updatedAt) && DateTime.TryParse(updatedAt, null, DateTimeStyles.AdjustToUniversal, out var cloudTime))
                             {
                                 if (cloudTime > freedTime.AddSeconds(2))
                                 {
@@ -461,12 +724,15 @@ namespace DoubleShoter.Services
 
                             if (!isNewerOrder)
                             {
-                                // Stale order echo from cloud: ignore and heal cloud state
-                                using var fixReq = CreateRequest(new HttpMethod("PATCH"), $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active", new { status = "Paid", updated_at = DateTime.UtcNow });
-                                _ = _http.SendAsync(fixReq);
+                                // Stale order echo from cloud: await PATCH to heal cloud state cleanly
+                                using var fixReq = CreateRequest(HttpMethod.Patch, $"omerta_orders?table_number=eq.{tableNumber}&status=eq.Active", new { status = "Paid", updated_at = DateTime.UtcNow }, preferMinimal: true);
+                                using var fixRes = await _http.SendAsync(fixReq, ct).ConfigureAwait(false);
                                 continue;
                             }
                         }
+
+                        // Record as active BEFORE checking local edit cooldown so Step 2 never mistakes it for freed!
+                        activeTableNumbers.Add(tableNumber);
 
                         // 🛡️ 2. If this table was modified locally by the Cashier within the last 15 seconds, skip cloud echo!
                         if (_localCashierEditTimes.TryGetValue(tableNumber, out var lastLocalEdit) && (DateTime.UtcNow - lastLocalEdit).TotalSeconds < 15)
@@ -474,12 +740,16 @@ namespace DoubleShoter.Services
                             continue;
                         }
 
-                        activeTableNumbers.Add(tableNumber);
-
-                        string currentFingerprint = $"{updatedAt}_{total}_{itemsJson}_{orderNotes}";
+                        string currentFingerprint = ComputeOrderFingerprint(tableNumber, total, discount, orderNotes, itemsJson);
                         if (_syncedOrderFingerprints.TryGetValue(tableNumber, out var prevFingerprint) && prevFingerprint == currentFingerprint)
                         {
-                            // Order is identical to last sync, skip to avoid repeating notifications and SQLite writes
+                            continue;
+                        }
+
+                        // Parse items strictly BEFORE updating SQLite — abort if JSON is malformed!
+                        if (!TryParseCloudOrderItems(itemsJson, out var itemsList))
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Skipping malformed items_json for table {tableNumber}");
                             continue;
                         }
 
@@ -498,35 +768,11 @@ namespace DoubleShoter.Services
                                 orderId = table.CurrentOrderId.Value;
                             }
 
-                            var itemsList = new List<OrderItem>();
-                            try
-                            {
-                                using var itemsDoc = JsonDocument.Parse(itemsJson);
-                                if (itemsDoc.RootElement.ValueKind == JsonValueKind.Array)
-                                {
-                                    foreach (var itemElem in itemsDoc.RootElement.EnumerateArray())
-                                    {
-                                        itemsList.Add(new OrderItem
-                                        {
-                                            ProductId = itemElem.TryGetProperty("productId", out var pid) ? pid.GetInt32() : 0,
-                                            NameAr = itemElem.TryGetProperty("nameAr", out var na) ? (na.GetString() ?? "") : "",
-                                            Quantity = itemElem.TryGetProperty("quantity", out var q) ? q.GetInt32() : 1,
-                                            Price = itemElem.TryGetProperty("unitPrice", out var up) ? up.GetDouble() : (itemElem.TryGetProperty("price", out var p) ? p.GetDouble() : 0),
-                                            Modifiers = itemElem.TryGetProperty("modifiers", out var mods) && mods.ValueKind == JsonValueKind.Array ? string.Join(", ", mods.EnumerateArray().Select(m => m.GetString())) : "",
-                                            SelectedSize = itemElem.TryGetProperty("sizeName", out var sn) ? (sn.GetString() ?? "") : "",
-                                            Note = itemElem.TryGetProperty("note", out var nt) ? (nt.GetString() ?? "") : ""
-                                        });
-                                    }
-                                }
-                            }
-                            catch { }
-
                             if (orderId > 0)
                             {
-                                DatabaseHelper.UpdateActiveOrderItems(orderId, itemsList, total, 0, orderNotes);
+                                DatabaseHelper.UpdateActiveOrderItems(orderId, itemsList, total, discount, orderNotes);
                                 DatabaseHelper.LogAction(1, waiterName, "طلب طاولة عن بُعد", $"تم استلام طلب طاولة {tableNumber} بمبلغ {total:F2} ₪ من تطبيق الجارسون ({waiterName})" + (!string.IsNullOrEmpty(orderNotes) ? $" (ملاحظة: {orderNotes})" : ""));
 
-                                // Notify POS UI Dispatcher live!
                                 Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
                                 {
                                     if (POSViewModel.ActiveInstance != null)
@@ -539,29 +785,50 @@ namespace DoubleShoter.Services
                     }
                 }
 
-                // 2. Sync Freed/Cancelled Tables from Cloud
-                using var reqTables = CreateRequest(HttpMethod.Get, "omerta_tables?status=eq.Available&select=id,number");
-                using var resTables = await _http.SendAsync(reqTables).ConfigureAwait(false);
-                if (resTables.IsSuccessStatusCode)
+                // 2. Sync EXPLICIT Remote Cancellations ONLY (CRIT-02 fix!):
+                // NEVER wipe a local Occupied table just because cloud omerta_tables says Available (which happens when POS was offline!).
+                // Only free a local Occupied table when cloud explicitly recorded a newer Cancelled order for it!
+                using var reqCancelled = CreateRequest(HttpMethod.Get, "omerta_orders?status=eq.Cancelled&order=updated_at.desc&limit=30&select=table_number,updated_at");
+                using var resCancelled = await _http.SendAsync(reqCancelled, ct).ConfigureAwait(false);
+                if (resCancelled.IsSuccessStatusCode)
                 {
-                    string jsonTables = await resTables.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    using var docTables = JsonDocument.Parse(jsonTables);
-                    if (docTables.RootElement.ValueKind == JsonValueKind.Array)
+                    string jsonCancelled = await resCancelled.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    using var docCancelled = JsonDocument.Parse(jsonCancelled);
+                    if (docCancelled.RootElement.ValueKind == JsonValueKind.Array)
                     {
-                        bool freedAny = false;
-                        foreach (var tElem in docTables.RootElement.EnumerateArray())
+                        var latestCancelByTable = new Dictionary<int, DateTime>();
+                        foreach (var cElem in docCancelled.RootElement.EnumerateArray())
                         {
-                            int tNum = tElem.GetProperty("number").GetInt32();
-                            _syncedOrderFingerprints.TryRemove(tNum, out _);
-                            var localTable = tables.FirstOrDefault(t => t.Number == tNum);
-                            // If table is occupied locally but available in cloud and not in active orders
-                            if (localTable != null && localTable.Status == "Occupied" && !activeTableNumbers.Contains(tNum))
+                            int tNum = cElem.TryGetProperty("table_number", out var tn) ? tn.GetInt32() : 0;
+                            string upStr = cElem.TryGetProperty("updated_at", out var up) ? (up.GetString() ?? "") : "";
+                            if (tNum > 0 && !latestCancelByTable.ContainsKey(tNum) &&
+                                DateTime.TryParse(upStr, null, DateTimeStyles.AdjustToUniversal, out var cancelUtc))
                             {
-                                // Skip if the Cashier modified or opened this table locally in the last 10 seconds
-                                if (_localCashierEditTimes.TryGetValue(tNum, out var lastEdit) && (DateTime.UtcNow - lastEdit).TotalSeconds < 10)
-                                {
-                                    continue;
-                                }
+                                latestCancelByTable[tNum] = cancelUtc;
+                            }
+                        }
+
+                        bool freedAny = false;
+                        foreach (var localTable in tables.Where(t => t.Status == "Occupied" && t.CurrentOrderId.HasValue))
+                        {
+                            int tNum = localTable.Number;
+                            if (activeTableNumbers.Contains(tNum)) continue;
+                            if (!latestCancelByTable.TryGetValue(tNum, out var cancelUtc)) continue;
+
+                            // Protect tables recently edited by local cashier
+                            if (_localCashierEditTimes.TryGetValue(tNum, out var lastEdit) && cancelUtc <= lastEdit.AddSeconds(2))
+                            {
+                                continue;
+                            }
+
+                            var localOrder = DatabaseHelper.GetOrder(localTable.CurrentOrderId!.Value);
+                            if (localOrder == null) continue;
+                            DateTime localCreatedUtc = DateTime.SpecifyKind(localOrder.CreatedAt, DateTimeKind.Local).ToUniversalTime();
+
+                            // Only cancel locally if the cloud cancellation happened strictly AFTER the local order was opened!
+                            if (cancelUtc > localCreatedUtc.AddSeconds(5))
+                            {
+                                _syncedOrderFingerprints.TryRemove(tNum, out _);
                                 DatabaseHelper.CancelActiveOrderAndFreeTable(localTable.Id, localTable.CurrentOrderId);
                                 freedAny = true;
                             }
@@ -579,22 +846,78 @@ namespace DoubleShoter.Services
                         }
                     }
                 }
+
+                return true;
             }
-            catch
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                // Ignore
+                throw;
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"PollActiveOrdersAsync error: {ex.Message}");
+                return false;
             }
         }
 
-        private async Task PollPrintJobsAsync()
+        private static bool TryParseCloudOrderItems(string itemsJson, out List<OrderItem> itemsList)
+        {
+            itemsList = new List<OrderItem>();
+            try
+            {
+                using var itemsDoc = JsonDocument.Parse(itemsJson);
+                if (itemsDoc.RootElement.ValueKind != JsonValueKind.Array) return false;
+
+                foreach (var itemElem in itemsDoc.RootElement.EnumerateArray())
+                {
+                    string mods = "";
+                    if (itemElem.TryGetProperty("modifiers", out var modsProp))
+                    {
+                        if (modsProp.ValueKind == JsonValueKind.Array)
+                        {
+                            mods = string.Join(", ", modsProp.EnumerateArray().Select(m => m.GetString()).Where(s => !string.IsNullOrWhiteSpace(s)));
+                        }
+                        else if (modsProp.ValueKind == JsonValueKind.String)
+                        {
+                            mods = modsProp.GetString() ?? "";
+                        }
+                    }
+
+                    double price = 0;
+                    if (itemElem.TryGetProperty("unitPrice", out var up) && up.ValueKind == JsonValueKind.Number)
+                        price = up.GetDouble();
+                    else if (itemElem.TryGetProperty("price", out var p) && p.ValueKind == JsonValueKind.Number)
+                        price = p.GetDouble();
+
+                    itemsList.Add(new OrderItem
+                    {
+                        ProductId = itemElem.TryGetProperty("productId", out var pid) && pid.ValueKind == JsonValueKind.Number ? pid.GetInt32() : 0,
+                        NameAr = itemElem.TryGetProperty("nameAr", out var na) ? (na.GetString() ?? "") : "",
+                        Quantity = itemElem.TryGetProperty("quantity", out var q) && q.ValueKind == JsonValueKind.Number ? Math.Max(1, q.GetInt32()) : 1,
+                        Price = price,
+                        Modifiers = mods,
+                        SelectedSize = itemElem.TryGetProperty("sizeName", out var sn) && sn.ValueKind == JsonValueKind.String ? (sn.GetString() ?? "") : "",
+                        Note = itemElem.TryGetProperty("note", out var nt) && nt.ValueKind == JsonValueKind.String ? (nt.GetString() ?? "") : ""
+                    });
+                }
+                return true;
+            }
+            catch
+            {
+                itemsList.Clear();
+                return false;
+            }
+        }
+
+        private async Task<bool> PollPrintJobsAsync(CancellationToken ct)
         {
             try
             {
-                using var req = CreateRequest(HttpMethod.Get, "omerta_print_jobs?status=eq.Pending&order=created_at.asc&limit=5");
-                using var res = await _http.SendAsync(req).ConfigureAwait(false);
-                if (!res.IsSuccessStatusCode) return;
+                using var req = CreateRequest(HttpMethod.Get, "omerta_print_jobs?status=eq.Pending&order=created_at.asc&limit=10");
+                using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+                if (!res.IsSuccessStatusCode) return false;
 
-                string json = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                string json = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 var root = doc.RootElement;
 
@@ -609,142 +932,198 @@ namespace DoubleShoter.Services
                         string itemsJson = elem.TryGetProperty("items_json", out var ij) ? ij.GetRawText() : "[]";
                         string orderNotes = elem.TryGetProperty("notes", out var nProp) ? (nProp.GetString() ?? "") : (elem.TryGetProperty("order_notes", out var onProp) ? (onProp.GetString() ?? "") : "");
 
-                        // Dispatch to physical printer
-                        DispatchPrintJobToPhysicalPrinter(targetPrinter, tableNumber, waiterName, itemsJson, orderNotes);
+                        // Deduplicate: if we already printed this job locally and only the status PATCH failed earlier, re-PATCH without double-printing!
+                        bool printed;
+                        if (_printedJobIds.ContainsKey(jobId))
+                        {
+                            printed = true;
+                        }
+                        else
+                        {
+                            printed = await ExecutePrintJobOnDispatcherAsync(targetPrinter, tableNumber, waiterName, itemsJson, orderNotes, ct).ConfigureAwait(false);
+                            if (printed)
+                            {
+                                _printedJobIds[jobId] = DateTime.UtcNow;
+                            }
+                        }
 
-                        // Mark as printed
-                        using var markReq = CreateRequest(new HttpMethod("PATCH"), $"omerta_print_jobs?id=eq.{jobId}", new { status = "Printed" });
-                        _ = _http.SendAsync(markReq);
+                        if (printed)
+                        {
+                            _printJobFailures.TryRemove(jobId, out _);
+                            using var markReq = CreateRequest(HttpMethod.Patch, $"omerta_print_jobs?id=eq.{jobId}", new { status = "Printed" }, preferMinimal: true);
+                            using var markRes = await _http.SendAsync(markReq, ct).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            int attempts = _printJobFailures.AddOrUpdate(jobId, 1, (_, count) => count + 1);
+                            System.Diagnostics.Debug.WriteLine($"Remote print job #{jobId} failed to print on table {tableNumber}. Attempt {attempts}/5");
+
+                            if (attempts == 1)
+                            {
+                                ToastManager.ShowError($"طابعة المطبخ/البار لا تستجيب لطلب طاولة {tableNumber}. سيتم إعادة المحاولة تلقائياً...", "تنبيه طابعة المطبخ");
+                            }
+                            else if (attempts >= 5)
+                            {
+                                ToastManager.ShowError($"تعذر طباعة طلب طاولة {tableNumber} في المطبخ بعد 5 محاولات. يرجى فحص تشغيل الطابعة والورق.", "خطأ في الطابعة");
+                                using var markReq = CreateRequest(HttpMethod.Patch, $"omerta_print_jobs?id=eq.{jobId}", new { status = "Failed" }, preferMinimal: true);
+                                using var markRes = await _http.SendAsync(markReq, ct).ConfigureAwait(false);
+                                _printJobFailures.TryRemove(jobId, out _);
+                            }
+                        }
                     }
                 }
+                return true;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"Error polling print jobs: {ex.Message}");
+                return false;
             }
         }
 
-        private void DispatchPrintJobToPhysicalPrinter(string targetPrinter, int tableNumber, string waiterName, string itemsJson, string orderNotes = "")
+        private async Task<bool> ExecutePrintJobOnDispatcherAsync(string targetPrinter, int tableNumber, string waiterName, string itemsJson, string orderNotes, CancellationToken ct)
         {
-            Application.Current?.Dispatcher.BeginInvoke(new Action(() =>
+            var app = Application.Current;
+            if (app == null || ct.IsCancellationRequested) return false;
+
+            try
             {
-                try
+                return await app.Dispatcher.InvokeAsync(() =>
                 {
-                    SettingsHelper.Load();
-
-                    // Parse items
-                    var items = new List<POSOrderItem>();
-                    using var doc = JsonDocument.Parse(itemsJson);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    try
                     {
-                        foreach (var itemElem in doc.RootElement.EnumerateArray())
+                        SettingsHelper.Load();
+
+                        var items = new List<POSOrderItem>();
+                        using var doc = JsonDocument.Parse(itemsJson);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Array)
                         {
-                            string mods = "";
-                            if (itemElem.TryGetProperty("modifiers", out var modsProp))
+                            foreach (var itemElem in doc.RootElement.EnumerateArray())
                             {
-                                if (modsProp.ValueKind == JsonValueKind.Array)
+                                string mods = "";
+                                if (itemElem.TryGetProperty("modifiers", out var modsProp))
                                 {
-                                    mods = string.Join(", ", modsProp.EnumerateArray().Select(m => m.GetString()).Where(s => !string.IsNullOrWhiteSpace(s)));
+                                    if (modsProp.ValueKind == JsonValueKind.Array)
+                                    {
+                                        mods = string.Join(", ", modsProp.EnumerateArray().Select(m => m.GetString()).Where(s => !string.IsNullOrWhiteSpace(s)));
+                                    }
+                                    else if (modsProp.ValueKind == JsonValueKind.String)
+                                    {
+                                        mods = modsProp.GetString() ?? "";
+                                    }
                                 }
-                                else if (modsProp.ValueKind == JsonValueKind.String)
+
+                                string note = "";
+                                if (itemElem.TryGetProperty("note", out var noteProp) && noteProp.ValueKind == JsonValueKind.String)
                                 {
-                                    mods = modsProp.GetString() ?? "";
+                                    note = noteProp.GetString() ?? "";
                                 }
-                            }
+                                else if (itemElem.TryGetProperty("itemNote", out var inProp) && inProp.ValueKind == JsonValueKind.String)
+                                {
+                                    note = inProp.GetString() ?? "";
+                                }
 
-                            string note = "";
-                            if (itemElem.TryGetProperty("note", out var noteProp))
-                            {
-                                note = noteProp.GetString() ?? "";
-                            }
-                            else if (itemElem.TryGetProperty("itemNote", out var inProp))
-                            {
-                                note = inProp.GetString() ?? "";
-                            }
+                                string sizeName = "";
+                                if (itemElem.TryGetProperty("sizeName", out var snProp) && snProp.ValueKind == JsonValueKind.String)
+                                {
+                                    sizeName = snProp.GetString() ?? "";
+                                }
+                                else if (itemElem.TryGetProperty("selectedSize", out var ssProp) && ssProp.ValueKind == JsonValueKind.String)
+                                {
+                                    sizeName = ssProp.GetString() ?? "";
+                                }
 
-                            string sizeName = "";
-                            if (itemElem.TryGetProperty("sizeName", out var snProp))
-                            {
-                                sizeName = snProp.GetString() ?? "";
-                            }
-                            else if (itemElem.TryGetProperty("selectedSize", out var ssProp))
-                            {
-                                sizeName = ssProp.GetString() ?? "";
-                            }
+                                double price = 0;
+                                if (itemElem.TryGetProperty("unitPrice", out var up) && up.ValueKind == JsonValueKind.Number)
+                                    price = up.GetDouble();
+                                else if (itemElem.TryGetProperty("price", out var p) && p.ValueKind == JsonValueKind.Number)
+                                    price = p.GetDouble();
 
-                            items.Add(new POSOrderItem
-                            {
-                                ProductId = itemElem.TryGetProperty("productId", out var pid) ? pid.GetInt32() : 0,
-                                NameAr = itemElem.TryGetProperty("nameAr", out var na) ? (na.GetString() ?? "") : (itemElem.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "صنف"),
-                                Quantity = itemElem.TryGetProperty("quantity", out var q) ? q.GetInt32() : 1,
-                                BasePrice = itemElem.TryGetProperty("unitPrice", out var up) ? up.GetDouble() : (itemElem.TryGetProperty("price", out var p) ? p.GetDouble() : 0),
-                                Modifiers = mods,
-                                SelectedSize = sizeName,
-                                Note = note
-                            });
+                                items.Add(new POSOrderItem
+                                {
+                                    ProductId = itemElem.TryGetProperty("productId", out var pid) && pid.ValueKind == JsonValueKind.Number ? pid.GetInt32() : 0,
+                                    NameAr = itemElem.TryGetProperty("nameAr", out var na) ? (na.GetString() ?? "") : (itemElem.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "صنف"),
+                                    Quantity = itemElem.TryGetProperty("quantity", out var q) && q.ValueKind == JsonValueKind.Number ? Math.Max(1, q.GetInt32()) : 1,
+                                    BasePrice = price,
+                                    Modifiers = mods,
+                                    SelectedSize = sizeName,
+                                    Note = note
+                                });
+                            }
                         }
+
+                        if (items.Count == 0) return true;
+
+                        List<string> targetPrinterNames = new();
+                        string headerBadge = "";
+
+                        if (targetPrinter.Equals("kitchen", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.KitchenPrinterName) ? SettingsHelper.Current.KitchenPrinterName : SettingsHelper.Current.PrinterName;
+                            if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
+                            headerBadge = "🍳 طلب مطبخ / معسل";
+                        }
+                        else if (targetPrinter.Equals("bar", StringComparison.OrdinalIgnoreCase))
+                        {
+                            string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.BarPrinterName) ? SettingsHelper.Current.BarPrinterName : SettingsHelper.Current.PrinterName;
+                            if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
+                            headerBadge = "☕ طلب بار ومشروبات";
+                        }
+                        else if (targetPrinter.Equals("all", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName)) targetPrinterNames.Add(SettingsHelper.Current.PrinterName);
+                            if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.KitchenPrinterName)) targetPrinterNames.Add(SettingsHelper.Current.KitchenPrinterName);
+                            if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.BarPrinterName)) targetPrinterNames.Add(SettingsHelper.Current.BarPrinterName);
+                            headerBadge = "⚡ طلب جارسون (كافة الطابعات)";
+                        }
+                        else
+                        {
+                            string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName) ? SettingsHelper.Current.PrinterName : SettingsHelper.Current.KitchenPrinterName;
+                            if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
+                            headerBadge = "🏪 طلب كاشير";
+                        }
+
+                        if (targetPrinterNames.Count == 0 && !string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName))
+                        {
+                            targetPrinterNames.Add(SettingsHelper.Current.PrinterName);
+                        }
+
+                        if (targetPrinterNames.Count == 0) return false;
+
+                        double total = items.Sum(i => i.Price);
+                        string combinedNotes = string.IsNullOrWhiteSpace(orderNotes)
+                            ? $"المرسل: {waiterName}"
+                            : $"{orderNotes} (المرسل: {waiterName})";
+
+                        // Remote kitchen/bar/waiter slips NEVER pop the cash drawer; require all configured target printers to succeed
+                        return PrinterHelper.PrintReceiptDirectWithOptions(
+                            tableNumber,
+                            0,
+                            waiterName,
+                            items,
+                            total,
+                            0,
+                            combinedNotes,
+                            headerBadge,
+                            openCashDrawer: false,
+                            requireAllPrinters: true,
+                            targetPrinterNames.ToArray());
                     }
-
-                    if (items.Count == 0) return;
-
-                    // Determine target printer(s) and badge
-                    List<string> targetPrinterNames = new();
-                    string headerBadge = "";
-
-                    if (targetPrinter.Equals("kitchen", StringComparison.OrdinalIgnoreCase))
+                    catch (Exception ex)
                     {
-                        string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.KitchenPrinterName) ? SettingsHelper.Current.KitchenPrinterName : SettingsHelper.Current.PrinterName;
-                        if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
-                        headerBadge = "🍳 طلب مطبخ / معسل";
+                        System.Diagnostics.Debug.WriteLine($"Error printing remote job: {ex.Message}");
+                        return false;
                     }
-                    else if (targetPrinter.Equals("bar", StringComparison.OrdinalIgnoreCase))
-                    {
-                        string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.BarPrinterName) ? SettingsHelper.Current.BarPrinterName : SettingsHelper.Current.PrinterName;
-                        if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
-                        headerBadge = "☕ طلب بار ومشروبات";
-                    }
-                    else if (targetPrinter.Equals("all", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName)) targetPrinterNames.Add(SettingsHelper.Current.PrinterName);
-                        if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.KitchenPrinterName)) targetPrinterNames.Add(SettingsHelper.Current.KitchenPrinterName);
-                        if (!string.IsNullOrWhiteSpace(SettingsHelper.Current.BarPrinterName)) targetPrinterNames.Add(SettingsHelper.Current.BarPrinterName);
-                        headerBadge = "⚡ طلب جارسون (كافة الطابعات)";
-                    }
-                    else // cashier or specific
-                    {
-                        string p = !string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName) ? SettingsHelper.Current.PrinterName : SettingsHelper.Current.KitchenPrinterName;
-                        if (!string.IsNullOrWhiteSpace(p)) targetPrinterNames.Add(p);
-                        headerBadge = "🏪 طلب كاشير";
-                    }
-
-                    if (targetPrinterNames.Count == 0 && !string.IsNullOrWhiteSpace(SettingsHelper.Current.PrinterName))
-                    {
-                        targetPrinterNames.Add(SettingsHelper.Current.PrinterName);
-                    }
-
-                    if (targetPrinterNames.Count == 0) return;
-
-                    double total = items.Sum(i => i.Price);
-                    string combinedNotes = string.IsNullOrWhiteSpace(orderNotes) 
-                        ? $"المرسل: {waiterName}" 
-                        : $"{orderNotes} (المرسل: {waiterName})";
-
-                    PrinterHelper.PrintReceiptDirect(
-                        tableNumber,
-                        0,
-                        waiterName,
-                        items,
-                        total,
-                        0,
-                        combinedNotes,
-                        headerBadge,
-                        targetPrinterNames.ToArray());
-                }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"Error printing remote job: {ex.Message}");
-                }
-            }));
+                }, System.Windows.Threading.DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
         }
     }
 }

@@ -15,53 +15,68 @@
         <helpers:GreaterThanOrEqualConverter x:Key="GreaterThanOrEqualConverter" />
         <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
 
-        <!-- Modern Numpad Button Style -->
+        <!-- High-Contrast Ivory Default Text for Login Screen -->
+        <Style TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#FAF7F2"/>
+            <Setter Property="FontFamily" Value="{StaticResource CairoFont}"/>
+        </Style>
+
+        <!-- Modern Numpad Button Style with High Contrast & Distinct Gold Borders -->
         <Style x:Key="NumpadButtonStyle" TargetType="Button">
             <Setter Property="FontFamily" Value="{StaticResource CairoFont}"/>
-            <Setter Property="FontSize" Value="22"/>
+            <Setter Property="FontSize" Value="25"/>
             <Setter Property="FontWeight" Value="Bold"/>
-            <Setter Property="Width" Value="68"/>
-            <Setter Property="Height" Value="68"/>
+            <Setter Property="Width" Value="70"/>
+            <Setter Property="Height" Value="70"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Background" Value="#251408"/>
-            <Setter Property="Foreground" Value="#F5EBE0"/>
-            <Setter Property="BorderThickness" Value="1.5"/>
-            <Setter Property="BorderBrush" Value="#42250F"/>
+            <Setter Property="Background" Value="#42101B"/>
+            <Setter Property="Foreground" Value="#FAF7F2"/>
+            <Setter Property="BorderThickness" Value="2"/>
+            <Setter Property="BorderBrush" Value="#C5A059"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
-                        <Border Background="{TemplateBinding Background}"
+                        <Border x:Name="btnBorder"
+                                Background="{TemplateBinding Background}"
                                 BorderBrush="{TemplateBinding BorderBrush}"
                                 BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="34">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                CornerRadius="35"
+                                TextElement.Foreground="{TemplateBinding Foreground}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock">
+                                        <Setter Property="Foreground" Value="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                        <Setter Property="FontSize" Value="25"/>
+                                        <Setter Property="FontWeight" Value="Bold"/>
+                                    </Style>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
                         </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="btnBorder" Property="Background" Value="#722F37"/>
+                                <Setter TargetName="btnBorder" Property="BorderBrush" Value="#FAF7F2"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="btnBorder" Property="Background" Value="#8E1E2D"/>
+                                <Setter TargetName="btnBorder" Property="BorderBrush" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#D4A373"/>
-                    <Setter Property="Foreground" Value="#3F2305"/>
-                    <Setter Property="BorderBrush" Value="#D4A373"/>
-                </Trigger>
-                <Trigger Property="IsPressed" Value="True">
-                    <Setter Property="Background" Value="#8C6239"/>
-                    <Setter Property="Foreground" Value="#F5EBE0"/>
-                </Trigger>
-            </Style.Triggers>
         </Style>
     </UserControl.Resources>
     
-    <Grid Background="#120A04">
+    <Grid Background="#1A0509">
         <!-- Blurred Aurora Orbs for modern ambient background -->
         <Canvas HorizontalAlignment="Stretch" VerticalAlignment="Stretch" IsHitTestVisible="False">
             <!-- Orb 1 -->
-            <Border Width="450" Height="450" CornerRadius="225" Background="#D4A373" Canvas.Left="-150" Canvas.Top="-150" Opacity="0.08">
+            <Border Width="450" Height="450" CornerRadius="225" Background="#722F37" Canvas.Left="-150" Canvas.Top="-150" Opacity="0.12">
                 
             </Border>
             <!-- Orb 2 -->
-            <Border Width="400" Height="400" CornerRadius="200" Background="#8C6239" Canvas.Right="-100" Canvas.Bottom="-100" Opacity="0.12">
+            <Border Width="400" Height="400" CornerRadius="200" Background="#4A0D18" Canvas.Right="-100" Canvas.Bottom="-100" Opacity="0.18">
                 
             </Border>
         </Canvas>
@@ -70,9 +85,9 @@
         <Button HorizontalAlignment="Left" VerticalAlignment="Top" Margin="30" Width="48" Height="48" Command="{Binding ExitApplicationCommand}" Cursor="Hand" ToolTip="إغلاق البرنامج">
             <Button.Style>
                 <Style TargetType="Button">
-                    <Setter Property="Background" Value="#251408"/>
+                    <Setter Property="Background" Value="#2C0910"/>
                     <Setter Property="BorderThickness" Value="1.5"/>
-                    <Setter Property="BorderBrush" Value="#42250F"/>
+                    <Setter Property="BorderBrush" Value="#4A121D"/>
                     <Setter Property="Template">
                         <Setter.Value>
                             <ControlTemplate TargetType="Button">
@@ -95,18 +110,18 @@
 
         <!-- Centered Card with Viewbox for full responsiveness -->
         <Viewbox Stretch="Uniform" StretchDirection="DownOnly" MaxWidth="420" MaxHeight="760" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20,50,20,20">
-            <Border Width="400" Background="#1B0F06"
-                    Padding="35,30" CornerRadius="24" BorderThickness="1.5" BorderBrush="#361E0D">
+            <Border Width="400" Background="#23070E"
+                    Padding="35,30" CornerRadius="24" BorderThickness="1.5" BorderBrush="#4A121D">
             
  
             <StackPanel Grid.IsSharedSizeScope="True">
-                <!-- Shop Logo Icon (OMERTA Cafe Logo) -->
-                <local:CoffeeIllustration Width="90" Height="90" Margin="0,-5,0,10" HorizontalAlignment="Center" />
+                <!-- Shop Logo Icon (ROMA Cafe Logo) -->
+                <local:CoffeeIllustration Width="96" Height="96" Margin="0,5,0,16" HorizontalAlignment="Center" />
                 
                 <!-- Shop Title -->
-                <TextBlock Text="OMERTA Cafe" FontSize="28" FontWeight="Black" 
+                <TextBlock Text="ROMA Cafe" FontSize="28" FontWeight="Black" 
                            Foreground="{StaticResource CoffeeLightTextBrush}" HorizontalAlignment="Center"/>
-                <TextBlock Text="مقهى أوميرتا - نظام نقاط البيع الذكي" FontSize="13" 
+                <TextBlock Text="مقهى روما - نظام نقاط البيع الذكي" FontSize="13" 
                            Foreground="{StaticResource CoffeeLatteBrush}" HorizontalAlignment="Center" Margin="0,3,0,20"/>
  
                 <!-- Switchable States Content (PIN or Starting Cash) -->
@@ -131,56 +146,52 @@
                         <Grid HorizontalAlignment="Center" Height="30" Margin="0,0,0,15">
                             <StackPanel Orientation="Horizontal">
                                 <!-- Dot 1 -->
-                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#D4A373">
+                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#C9937E">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Background" Value="Transparent"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PinInput.Length, ConverterParameter=1, Converter={StaticResource GreaterThanOrEqualConverter}}" Value="True">
-                                                    <Setter Property="Background" Value="#D4A373"/>
-                                                    
+                                                    <Setter Property="Background" Value="#FAF7F2"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Border.Style>
                                 </Border>
                                 <!-- Dot 2 -->
-                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#D4A373">
+                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#C9937E">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Background" Value="Transparent"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PinInput.Length, ConverterParameter=2, Converter={StaticResource GreaterThanOrEqualConverter}}" Value="True">
-                                                    <Setter Property="Background" Value="#D4A373"/>
-                                                    
+                                                    <Setter Property="Background" Value="#FAF7F2"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Border.Style>
                                 </Border>
                                 <!-- Dot 3 -->
-                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#D4A373">
+                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#C9937E">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Background" Value="Transparent"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PinInput.Length, ConverterParameter=3, Converter={StaticResource GreaterThanOrEqualConverter}}" Value="True">
-                                                    <Setter Property="Background" Value="#D4A373"/>
-                                                    
+                                                    <Setter Property="Background" Value="#FAF7F2"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
                                     </Border.Style>
                                 </Border>
                                 <!-- Dot 4 -->
-                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#D4A373">
+                                <Border Width="16" Height="16" CornerRadius="8" Margin="8,0" BorderThickness="2" BorderBrush="#C9937E">
                                     <Border.Style>
                                         <Style TargetType="Border">
                                             <Setter Property="Background" Value="Transparent"/>
                                             <Style.Triggers>
                                                 <DataTrigger Binding="{Binding PinInput.Length, ConverterParameter=4, Converter={StaticResource GreaterThanOrEqualConverter}}" Value="True">
-                                                    <Setter Property="Background" Value="#D4A373"/>
-                                                    
+                                                    <Setter Property="Background" Value="#FAF7F2"/>
                                                 </DataTrigger>
                                             </Style.Triggers>
                                         </Style>
@@ -209,9 +220,9 @@
                                    Foreground="{StaticResource CoffeeLatteBrush}" Margin="0,0,0,10" HorizontalAlignment="Center"/>
  
                         <!-- Text Display of Cash Input -->
-                        <Border BorderBrush="#D4A373" BorderThickness="1.5" CornerRadius="12" Padding="12" Margin="0,0,0,15" Background="#251408">
+                        <Border BorderBrush="#722F37" BorderThickness="1.5" CornerRadius="12" Padding="12" Margin="0,0,0,15" Background="#2C0910">
                             <TextBlock Text="{Binding StartingCashInput, StringFormat={}{0} ₪}" FontSize="24" FontWeight="Bold" 
-                                       Foreground="#D4A373" HorizontalAlignment="Center" />
+                                       Foreground="#FAF7F2" HorizontalAlignment="Center" />
                         </Border>
                     </StackPanel>
                 </Grid>
@@ -250,14 +261,14 @@
                     <Button Grid.Row="3" Grid.Column="0" Content="C" Command="{Binding ClearCommand}" Margin="6">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource NumpadButtonStyle}">
-                                <Setter Property="Background" Value="#381313"/>
-                                <Setter Property="BorderBrush" Value="#5E1D1D"/>
-                                <Setter Property="Foreground" Value="#FFBEBE"/>
+                                <Setter Property="Background" Value="#4A1215"/>
+                                <Setter Property="BorderBrush" Value="#A4161A"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
                                 <Style.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
                                         <Setter Property="Background" Value="#A4161A"/>
-                                        <Setter Property="Foreground" Value="White"/>
-                                        <Setter Property="BorderBrush" Value="#A4161A"/>
+                                        <Setter Property="Foreground" Value="#FFFFFF"/>
+                                        <Setter Property="BorderBrush" Value="#FAF7F2"/>
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -269,19 +280,19 @@
                     <Button Grid.Row="3" Grid.Column="2" Command="{Binding BackspaceCommand}" Margin="6">
                         <Button.Style>
                             <Style TargetType="Button" BasedOn="{StaticResource NumpadButtonStyle}">
-                                <Setter Property="Background" Value="#112822"/>
-                                <Setter Property="BorderBrush" Value="#1C453B"/>
-                                <Setter Property="Foreground" Value="#BEFFEC"/>
+                                <Setter Property="Background" Value="#163A2E"/>
+                                <Setter Property="BorderBrush" Value="#52B788"/>
+                                <Setter Property="Foreground" Value="#D8F3DC"/>
                                 <Style.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter Property="Background" Value="{StaticResource SuccessBrush}"/>
-                                        <Setter Property="Foreground" Value="White"/>
-                                        <Setter Property="BorderBrush" Value="{StaticResource SuccessBrush}"/>
+                                        <Setter Property="Background" Value="#2D6A4F"/>
+                                        <Setter Property="Foreground" Value="#FFFFFF"/>
+                                        <Setter Property="BorderBrush" Value="#FAF7F2"/>
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
                         </Button.Style>
-                        <materialDesign:PackIcon Kind="BackspaceOutline" Width="24" Height="24" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <materialDesign:PackIcon Kind="BackspaceOutline" Width="26" Height="26" Foreground="#D8F3DC" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Button>
                 </Grid>
  
@@ -304,6 +315,14 @@
                             </Style>
                         </TextBlock.Style>
                     </TextBlock>
+                </Button>
+
+                <!-- Cancel Open Shift / Back to PIN Button -->
+                <Button Command="{Binding CancelOpenShiftCommand}"
+                        Height="36" Margin="6,4,6,0" Cursor="Hand"
+                        Background="Transparent" BorderBrush="#C5A059" BorderThickness="1" Foreground="#FAF7F2"
+                        Visibility="{Binding IsOpeningShiftState, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock Text="↩️ العودة لإدخال رمز PIN" FontSize="13" FontWeight="SemiBold" Foreground="#FAF7F2"/>
                 </Button>
 
                 <!-- Keyboard Support Hint -->

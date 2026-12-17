@@ -15,20 +15,25 @@ namespace DoubleShoter.Views
             _subtotal = subtotal;
 
             // Initialize with current discount if available
-            if (currentDiscount > 0)
+            if (currentDiscount > 0 && subtotal > 0)
             {
                 // Simple assumption: if it's a clean percentage relative to subtotal, guess it. Otherwise show as fixed
                 double percent = Math.Round((currentDiscount / subtotal) * 100, 2);
                 if (Math.Abs((subtotal * percent / 100) - currentDiscount) < 0.01)
                 {
                     PercentRadio.IsChecked = true;
-                    ValueInput.Text = percent.ToString("F0");
+                    ValueInput.Text = percent.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
                 }
                 else
                 {
                     FixedRadio.IsChecked = true;
-                    ValueInput.Text = currentDiscount.ToString("F0");
+                    ValueInput.Text = currentDiscount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
                 }
+            }
+            else if (currentDiscount > 0)
+            {
+                FixedRadio.IsChecked = true;
+                ValueInput.Text = currentDiscount.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
             }
             else
             {

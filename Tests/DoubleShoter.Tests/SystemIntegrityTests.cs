@@ -1,0 +1,724 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using Microsoft.Data.Sqlite;
+using Xunit;
+using DoubleShoter.DataAccess;
+using DoubleShoter.Helpers;
+using DoubleShoter.Models;
+using DoubleShoter.ViewModels;
+
+namespace DoubleShoter.Tests
+{
+    public class NumberParserTests
+    {
+        [Fact]
+        public void TryParseDouble_CommaDecimal_ParsesAsDecimalNotThousands()
+        {
+            Assert.True(NumberParser.TryParseDouble("12,50", out double val));
+            Assert.Equal(12.50, val, 4);
+
+            Assert.True(NumberParser.TryParseDouble("0,75", out double val2));
+            Assert.Equal(0.75, val2, 4);
+        }
+
+        [Fact]
+        public void TryParseDouble_RejectsNaNAndInfinity()
+        {
+            Assert.False(NumberParser.TryParseDouble("NaN", out _));
+            Assert.False(NumberParser.TryParseDouble("Infinity", out _));
+            Assert.False(NumberParser.TryParseDouble("-Infinity", out _));
+        }
+
+        [Fact]
+        public void TryParseDouble_ArabicDigitsAndSeparators_ParsesAccurately()
+        {
+            Assert.True(NumberParser.TryParseDouble("١٥٫٢٥", out double val));
+            Assert.Equal(15.25, val, 4);
+
+            Assert.True(NumberParser.TryParseDouble("1,250.50", out double val2));
+            Assert.Equal(1250.50, val2, 4);
+        }
+
+        [Fact]
+        public void TryParseInt_RejectsOverflowAndNaN()
+        {
+            Assert.False(NumberParser.TryParseInt("9999999999999999", out _));
+            Assert.False(NumberParser.TryParseInt("NaN", out _));
+            Assert.True(NumberParser.TryParseInt("٤٢", out int v));
+            Assert.Equal(42, v);
+        }
+    }
+
+    [CollectionDefinition("DatabaseSequential", DisableParallelization = true)]
+    public class DatabaseCollectionDefinition { }
+
+    [Collection("DatabaseSequential")]
+    public class DatabaseIntegrityTests : IDisposable
+    {
+        private readonly string _testDir;
+
+        public DatabaseIntegrityTests()
+        {
+            _testDir = Path.Combine(Path.GetTempPath(), "RomaCafeTests_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_testDir);
+            SqliteConnection.ClearAllPools();
+            AppPaths.ConfigurePaths(_testDir);
+            AppPaths.EnsureDirectoriesCreated();
+            DatabaseHelper.InitializeDatabase();
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                SqliteConnection.ClearAllPools();
+                if (Directory.Exists(_testDir))
+                    Directory.Delete(_testDir, true);
+            }
+            catch { }
+        }
+
+        [Fact]
+        public void ProcessPartialPayment_FullSplitPayment_DoesNotDoubleCountRevenueOrCash()
+        {
+            DatabaseHelper.OpenShift(1, 100.0);
+            var shift = DatabaseHelper.GetActiveShift()!;
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 1);
+            var order = DatabaseHelper.OpenTable(t1.Id, 1);
+
+            var item1 = new OrderItem { ProductId = 1, NameAr = "Item A", Price = 40, Quantity = 1 };
+            var item2 = new OrderItem { ProductId = 2, NameAr = "Item B", Price = 60, Quantity = 1 };
+            DatabaseHelper.UpdateActiveOrderItems(order.Id, new List<OrderItem> { item1, item2 }, 100.0, 0, "");
+
+            // Guest 1 pays 40 Card
+            DatabaseHelper.ProcessPartialPayment(
+                t1.Id, order.Id, 1,
+                JsonSerializer.Serialize(new List<OrderItem> { item1 }), 40.0, "Card",
+                JsonSerializer.Serialize(new List<OrderItem> { item2 }), 60.0);
+
+            // Guest 2 pays remaining 60 Card
+            DatabaseHelper.ProcessPartialPayment(
+                t1.Id, order.Id, 1,
+                JsonSerializer.Serialize(new List<OrderItem> { item2 }), 60.0, "Card",
+                "[]", 0.0);
+
+            var completed = DatabaseHelper.GetCompletedOrders(DateTime.Today.AddDays(-1), DateTime.Today.AddDays(1));
+            double totalRevenue = completed.Sum(o => o.Total);
+            Assert.Equal(100.0, totalRevenue, 2);
+
+            DatabaseHelper.GetShiftStats(shift.Id, out double cashSales, out double cardSales, out _, out _, out _);
+            Assert.Equal(0.0, cashSales, 2);
+            Assert.Equal(100.0, cardSales, 2);
+        }
+
+        [Fact]
+        public void ProcessPartialPayment_CustomAmountFullSplit_DeductsRealInventoryOnce()
+        {
+            var inv = DatabaseHelper.GetInventory().First();
+            double initialStock = inv.StockLevel;
+
+            var prod = DatabaseHelper.GetProducts().First();
+            prod.RecipeJson = JsonSerializer.Serialize(new Dictionary<string, double> { [inv.Id.ToString()] = 10.0 });
+            DatabaseHelper.SaveProduct(prod);
+
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 2);
+            var order = DatabaseHelper.OpenTable(t1.Id, 1);
+            var realItem = new OrderItem { ProductId = prod.Id, NameAr = prod.NameAr, Price = 50.0, Quantity = 2 };
+            DatabaseHelper.UpdateActiveOrderItems(order.Id, new List<OrderItem> { realItem }, 100.0, 0, "");
+
+            // Custom-amount split paying full 100
+            var paidVirtual = new List<OrderItem> { new OrderItem { ProductId = 0, NameAr = "دفع جزئي", Price = 100.0, Quantity = 1 } };
+            DatabaseHelper.ProcessPartialPayment(
+                t1.Id, order.Id, 1,
+                JsonSerializer.Serialize(paidVirtual), 100.0, "Cash",
+                "[]", 0.0);
+
+            var updatedInv = DatabaseHelper.GetInventory().First(i => i.Id == inv.Id);
+            Assert.Equal(initialStock - 20.0, updatedInv.StockLevel, 2);
+        }
+
+        [Fact]
+        public void MergeTables_PreservesSourceOrderDiscount()
+        {
+            var tables = DatabaseHelper.GetTables();
+            var t1 = tables.First(t => t.Number == 3);
+            var t2 = tables.First(t => t.Number == 4);
+
+            var o1 = DatabaseHelper.OpenTable(t1.Id, 1);
+            DatabaseHelper.UpdateActiveOrderItems(o1.Id, new List<OrderItem>
+            {
+                new OrderItem { ProductId = 1, NameAr = "Drink 1", Price = 50, Quantity = 1 }
+            }, 40.0, 10.0, "note1");
+
+            var o2 = DatabaseHelper.OpenTable(t2.Id, 1);
+            DatabaseHelper.UpdateActiveOrderItems(o2.Id, new List<OrderItem>
+            {
+                new OrderItem { ProductId = 2, NameAr = "Drink 2", Price = 50, Quantity = 1 }
+            }, 50.0, 0.0, "note2");
+
+            DatabaseHelper.MergeTables(t1.Id, t2.Id, o1.Id, o2.Id, 1, "Admin", t1.Number, t2.Number);
+
+            var merged = DatabaseHelper.GetOrder(o2.Id);
+            Assert.NotNull(merged);
+            Assert.Equal(10.0, merged!.Discount, 2);
+            Assert.Equal(90.0, merged.Total, 2);
+        }
+
+        [Fact]
+        public void CloseTableAndPay_IsIdempotent_AndRejectsDebtWithoutDebtor()
+        {
+            var inv = DatabaseHelper.GetInventory().First();
+            double initialStock = inv.StockLevel;
+            var prod = DatabaseHelper.GetProducts().First();
+            prod.RecipeJson = JsonSerializer.Serialize(new Dictionary<string, double> { [inv.Id.ToString()] = 5.0 });
+            DatabaseHelper.SaveProduct(prod);
+
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 5);
+            var order = DatabaseHelper.OpenTable(t1.Id, 1);
+            DatabaseHelper.UpdateActiveOrderItems(order.Id, new List<OrderItem>
+            {
+                new OrderItem { ProductId = prod.Id, NameAr = prod.NameAr, Price = 20, Quantity = 1 }
+            }, 20.0, 0, "");
+
+            // Debt without debtorId must fail
+            Assert.Throws<ArgumentException>(() => DatabaseHelper.CloseTableAndPay(t1.Id, order.Id, "Debt", 1, null, null));
+
+            // Close once
+            DatabaseHelper.CloseTableAndPay(t1.Id, order.Id, "Cash", 1);
+            // Calling again must NOT deduct stock a second time
+            DatabaseHelper.CloseTableAndPay(t1.Id, order.Id, "Cash", 1);
+
+            var updatedInv = DatabaseHelper.GetInventory().First(i => i.Id == inv.Id);
+            Assert.Equal(initialStock - 5.0, updatedInv.StockLevel, 2);
+        }
+
+        [Fact]
+        public void TransferTable_RejectsAlreadyOccupiedTargetTable()
+        {
+            var tables = DatabaseHelper.GetTables();
+            var t1 = tables.First(t => t.Number == 6);
+            var t2 = tables.First(t => t.Number == 7);
+
+            var o1 = DatabaseHelper.OpenTable(t1.Id, 1);
+            var o2 = DatabaseHelper.OpenTable(t2.Id, 1);
+
+            Assert.Throws<InvalidOperationException>(() =>
+                DatabaseHelper.TransferTable(t1.Id, t2.Id, o1.Id, 1, "Admin", t1.Number, t2.Number));
+
+            // Target table must still point to o2
+            var freshT2 = DatabaseHelper.GetTables().First(t => t.Id == t2.Id);
+            Assert.Equal(o2.Id, freshT2.CurrentOrderId);
+        }
+
+        [Fact]
+        public void ArchiveOldData_ArchivesOldOrdersWithNotesColumnWithoutFailing()
+        {
+            using (var conn = new SqliteConnection($"Data Source={AppPaths.DbPath}"))
+            {
+                conn.Open();
+                string oldDate = DateTime.Now.AddMonths(-8).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+                using var cmd = new SqliteCommand(@"
+                    INSERT INTO orders (tableId, cashierId, itemsJson, total, paymentMethod, status, createdAt, completedAt, discount, notes)
+                    VALUES (1, 1, '[]', 25.0, 'Cash', 'Completed', @dt, @dt, 0, 'Old order note');", conn);
+                cmd.Parameters.AddWithValue("@dt", oldDate);
+                cmd.ExecuteNonQuery();
+            }
+
+            DatabaseHelper.ArchiveOldData();
+
+            using (var conn = new SqliteConnection($"Data Source={AppPaths.DbPath}"))
+            {
+                conn.Open();
+                using var cmd = new SqliteCommand("SELECT COUNT(*) FROM orders WHERE notes = 'Old order note';", conn);
+                Assert.Equal(0L, Convert.ToInt64(cmd.ExecuteScalar()));
+            }
+        }
+
+        [Fact]
+        public void RestoreFullSystemJson_BlocksPathTraversalInImageKeys()
+        {
+            SqliteConnection.ClearAllPools();
+            string outsideTarget = Path.Combine(_testDir, "pwned_outside.txt");
+            var backupObj = new
+            {
+                Timestamp = DateTime.Now,
+                AppVersion = "2.8",
+                DatabaseBase64 = Convert.ToBase64String(File.ReadAllBytes(AppPaths.DbPath)),
+                SettingsJson = "{}",
+                Images = new Dictionary<string, string>
+                {
+                    ["..\\pwned_outside.txt"] = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("evil"))
+                }
+            };
+            string jsonPath = Path.Combine(_testDir, "evil_backup.json");
+            File.WriteAllText(jsonPath, JsonSerializer.Serialize(backupObj));
+
+            DatabaseHelper.RestoreFullSystemJson(jsonPath);
+            Assert.False(File.Exists(outsideTarget), "Path traversal wrote a file outside ImagesPath!");
+        }
+
+        [Fact]
+        public void OfficialMenuProtection_DoesNotOverwriteOwnerEditsOrUnarchiveProducts()
+        {
+            var prods = DatabaseHelper.GetProducts(true);
+            var p1 = prods.First(p => p.Id == 1);
+            var p2 = prods.First(p => p.Id == 2);
+
+            p1.Price = 77.5;
+            DatabaseHelper.SaveProduct(p1);
+            p2.IsArchived = true;
+            DatabaseHelper.SaveProduct(p2);
+
+            // Re-running startup migration checks must NOT clobber owner's edits
+            DatabaseHelper.EnsureOfficialMenuMigrated(force: false);
+            DatabaseHelper.EnsureFridgeDrinksCategoryAndProducts();
+
+            var refreshed = DatabaseHelper.GetProducts(true);
+            Assert.Equal(77.5, refreshed.First(p => p.Id == 1).Price, 2);
+            Assert.True(refreshed.First(p => p.Id == 2).IsArchived);
+        }
+
+        [Fact]
+        public void GetShiftStats_MissingShiftId_ReturnsZeroInsteadOfAllHistory()
+        {
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 8);
+            var o = DatabaseHelper.OpenTable(t1.Id, 1);
+            DatabaseHelper.UpdateActiveOrderItems(o.Id, new List<OrderItem>
+            {
+                new OrderItem { ProductId = 1, NameAr = "Coffee", Price = 30, Quantity = 1 }
+            }, 30.0, 0, "");
+            DatabaseHelper.CloseTableAndPay(t1.Id, o.Id, "Cash", 1);
+
+            DatabaseHelper.GetShiftStats(999999, out double cashSales, out double cardSales, out double expenses, out double debtCash, out double debtCard);
+            Assert.Equal(0.0, cashSales, 2);
+            Assert.Equal(0.0, cardSales, 2);
+        }
+
+        [Fact]
+        public void AddExpense_WithInventoryItem_AtomicallyUpdatesStock_AndRejectsClosedShiftFallback()
+        {
+            DatabaseHelper.OpenShift(1, 0);
+            var s = DatabaseHelper.GetActiveShift()!;
+            DatabaseHelper.CloseShift(s.Id, 0, 0, 0);
+
+            // Must NOT silently attach to closed shift when shiftId <= 0
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.AddExpense(0, 15.0, "No open shift expense"));
+
+            // Now open a real shift and test atomic stock increment
+            DatabaseHelper.OpenShift(1, 100);
+            var openShift = DatabaseHelper.GetActiveShift()!;
+            var inv = DatabaseHelper.GetInventory().First();
+            double before = inv.StockLevel;
+
+            DatabaseHelper.AddExpense(openShift.Id, 25.0, "شراء حبوب", inv.Id, 50.0);
+
+            var after = DatabaseHelper.GetInventory().First(i => i.Id == inv.Id).StockLevel;
+            Assert.Equal(before + 50.0, after, 2);
+        }
+
+        [Fact]
+        public void RecordDebtPayment_RejectsOverpayment_AndMarksPaidWithZeroRemaining()
+        {
+            int debtorId = DatabaseHelper.AddDebtor("أحمد اختبار", "0599000000");
+            DatabaseHelper.OpenShift(1, 0);
+            var shift = DatabaseHelper.GetActiveShift()!;
+
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 9);
+            var o1 = DatabaseHelper.OpenTable(t1.Id, 1);
+            DatabaseHelper.UpdateActiveOrderItems(o1.Id, new List<OrderItem> { new OrderItem { ProductId = 1, NameAr = "A", Price = 50, Quantity = 1 } }, 50, 0, "");
+            DatabaseHelper.CloseTableAndPay(t1.Id, o1.Id, "Debt", 1, debtorId, "Debt 1");
+
+            // Overpayment (> 50) must be rejected
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.RecordDebtPayment(debtorId, null, 80.0, "Cash", "Overpay", shift.Id));
+
+            // Exact payment succeeds
+            DatabaseHelper.RecordDebtPayment(debtorId, null, 50.0, "Cash", "Exact pay", shift.Id);
+            var debts = DatabaseHelper.GetDebtsByDebtor(debtorId);
+            Assert.Equal(0.0, debts[0].RemainingAmount, 2);
+            Assert.Equal("Paid", debts[0].Status);
+        }
+
+        [Fact]
+        public void ExportSalesReportExcel_UsesInvariantCultureNumbersUnderCommaLocale()
+        {
+            var prevCulture = Thread.CurrentThread.CurrentCulture;
+            try
+            {
+                Thread.CurrentThread.CurrentCulture = new CultureInfo("de-DE"); // comma decimal locale!
+                string xmlPath = Path.Combine(_testDir, "report_test.xls");
+                ReportExporter.ExportSalesReportExcel(
+                    xmlPath,
+                    DateTime.Today, DateTime.Today,
+                    12.5, 1.5, 10.25, 2.25, 1,
+                    new List<ItemSaleSummary> { new ItemSaleSummary { ProductId = 1, ProductNameAr = "Coffee", QuantitySold = 1, TotalRevenue = 12.5 } },
+                    new List<ShiftReportRow>()
+                );
+                string xml = File.ReadAllText(xmlPath);
+                Assert.DoesNotContain("<Data ss:Type=\"Number\">12,5</Data>", xml);
+                Assert.Contains("<Data ss:Type=\"Number\">12.5</Data>", xml);
+            }
+            finally
+            {
+                Thread.CurrentThread.CurrentCulture = prevCulture;
+            }
+        }
+
+        [Fact]
+        public void SaveUser_RejectsPrefixCollisionAndInvalidPinLength()
+        {
+            DatabaseHelper.SaveUser(new User { Username = "Waiter1", Pin = "4321", Role = "Waiter" });
+
+            // Prefix collision (43219 starts with 4321) must be rejected
+            Assert.Throws<InvalidOperationException>(() =>
+                DatabaseHelper.SaveUser(new User { Username = "Waiter2", Pin = "43219", Role = "Waiter" }));
+
+            // Short PIN (<4 digits) or non-digit PIN must be rejected
+            Assert.Throws<ArgumentException>(() =>
+                DatabaseHelper.SaveUser(new User { Username = "Waiter3", Pin = "123", Role = "Waiter" }));
+            Assert.Throws<ArgumentException>(() =>
+                DatabaseHelper.SaveUser(new User { Username = "Waiter4", Pin = "12ab", Role = "Waiter" }));
+        }
+
+        [Fact]
+        public void DeleteUser_BlocksSoleAdminAndUserWithOpenShift()
+        {
+            var users = DatabaseHelper.GetUsers();
+            var soleAdmin = users.Single(u => u.Role == "Admin");
+
+            // Cannot delete or demote the sole Admin
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.DeleteUser(soleAdmin.Id));
+            soleAdmin.Role = "Cashier";
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.SaveUser(soleAdmin));
+
+            // Create a cashier, open shift for them, then verify DeleteUser blocks deletion while shift is open
+            DatabaseHelper.SaveUser(new User { Username = "ShiftCashier", Pin = "7788", Role = "Cashier" });
+            var cashier = DatabaseHelper.GetUsers().First(u => u.Username == "ShiftCashier");
+            DatabaseHelper.OpenShift(cashier.Id, 100);
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.DeleteUser(cashier.Id));
+        }
+
+        [Fact]
+        public void DeleteTable_BlocksOccupiedTable()
+        {
+            var table = DatabaseHelper.GetTables().First(t => t.Number == 12);
+            DatabaseHelper.OpenTable(table.Id, 1);
+
+            Assert.Throws<InvalidOperationException>(() => DatabaseHelper.DeleteTable(table.Id));
+        }
+
+        [Fact]
+        public void SupabaseSyncService_PinHashAndOrderFingerprint_AreDeterministicAndIncludeDiscount()
+        {
+            string h1 = DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("1234");
+            string h2 = DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("١٢٣٤");
+            Assert.Equal(64, h1.Length);
+            Assert.Equal(h1, h2);
+
+            string fpNoDiscount = DoubleShoter.Services.SupabaseSyncService.ComputeOrderFingerprint(5, 50, 0, "", "[]");
+            string fpWithDiscount = DoubleShoter.Services.SupabaseSyncService.ComputeOrderFingerprint(5, 50, 10, "", "[]");
+            Assert.NotEqual(fpNoDiscount, fpWithDiscount);
+        }
+
+        [Fact]
+        public void ProcessPartialPayment_WithDiscount_ReconcilesRemainingDiscount()
+        {
+            DatabaseHelper.OpenShift(1, 0);
+            var table = DatabaseHelper.GetTables().First(t => t.Number == 14);
+            var order = DatabaseHelper.OpenTable(table.Id, 1);
+            var items = new List<OrderItem>
+            {
+                new OrderItem { ProductId = 1, NameAr = "ItemA", Price = 50, Quantity = 1 },
+                new OrderItem { ProductId = 2, NameAr = "ItemB", Price = 50, Quantity = 1 }
+            };
+            // Subtotal 100, Discount 20, Net 80
+            DatabaseHelper.UpdateActiveOrderItems(order.Id, items, 80, 20, "");
+
+            // Pay ItemA with proportional discount 10 -> paidTotal 40, remaining discount 10, remaining total 40
+            int partialId = DatabaseHelper.ProcessPartialPayment(
+                table.Id, order.Id, 1,
+                JsonSerializer.Serialize(new List<OrderItem> { items[0] }), 40, "Cash",
+                JsonSerializer.Serialize(new List<OrderItem> { items[1] }), 40,
+                null, null, paidDiscount: 10, remainingDiscount: 10);
+
+            Assert.True(partialId > 0);
+            var paidOrder = DatabaseHelper.GetOrder(partialId)!;
+            var remOrder = DatabaseHelper.GetOrder(order.Id)!;
+            Assert.Equal(10.0, paidOrder.Discount, 2);
+            Assert.Equal(10.0, remOrder.Discount, 2);
+            Assert.Equal(40.0, remOrder.Total, 2);
+        }
+
+        [Fact]
+        public void MenuOwnership_AdminAddsRenamesAndArchivesProducts_StartupNeverReinsertsOrResets()
+        {
+            var cat = DatabaseHelper.GetCategories().First();
+
+            // 1. Admin adds a brand new custom product
+            var custom = new Product
+            {
+                NameAr = "لاتيه روما خاص جديد",
+                CategoryId = cat.Id,
+                Price = 24.5,
+                Unit = "Pieces",
+                ModifiersJson = "[\"حليب شوفان\"]",
+                SizesJson = "[]",
+                RecipeJson = "{}",
+                IsArchived = false
+            };
+            DatabaseHelper.SaveProduct(custom);
+            Assert.True(custom.Id > 0);
+
+            // 2. Admin renames an existing fridge drink ("مي") -> startup MUST NOT re-insert a duplicate "مي"!
+            var water = DatabaseHelper.GetProducts(includeArchived: true).FirstOrDefault(p => p.NameAr == "مي");
+            Assert.NotNull(water);
+            water!.NameAr = "مياه معدنية خاصة";
+            water.Price = 5.0;
+            DatabaseHelper.SaveProduct(water);
+
+            int countBeforeRestart = DatabaseHelper.GetProducts(includeArchived: true).Count;
+
+            // 3. Simulate app restart
+            DatabaseHelper.InitializeDatabase();
+
+            var productsAfter = DatabaseHelper.GetProducts(includeArchived: true);
+            Assert.Equal(countBeforeRestart, productsAfter.Count);
+            Assert.DoesNotContain(productsAfter, p => p.NameAr == "مي");
+            Assert.Contains(productsAfter, p => p.Id == custom.Id && p.NameAr == "لاتيه روما خاص جديد" && Math.Abs(p.Price - 24.5) < 0.01);
+            Assert.Contains(productsAfter, p => p.Id == water.Id && p.NameAr == "مياه معدنية خاصة" && Math.Abs(p.Price - 5.0) < 0.01);
+        }
+
+        [Fact]
+        public void AdminViewModel_DoesNotExposeOfficialMenuResetCommand()
+        {
+            var prop = typeof(DoubleShoter.ViewModels.AdminViewModel).GetProperty("UpdateOfficialMenuCommand");
+            Assert.Null(prop);
+        }
+
+        [Fact]
+        public void PrintedMenu_HasAllMissingItems_UpdatedPrices_And4MojitoTypes()
+        {
+            var products = DatabaseHelper.GetProducts(includeArchived: false);
+
+            // 1. All missing printed-menu items exist
+            string[] requiredItems =
+            {
+                "فانيلا لاتيه", "بندق لاتيه", "أفوكاتو", "هوت كراميل", "هوت كندر",
+                "آيس أمريكانو", "آيس فيلفت أمريكانو", "آيس موكا", "دولتشي دولتشي", "آيس شاي لاتيه",
+                "ليزي كيك", "كعكة الغيمة", "عجوت شوكولا", "عجوت كيندر",
+                "أرجيلة منجا روسي", "ساندويش صدر جاج مشوي", "يلنجي", "فتة يلنجي", "موهيتو بطيخ"
+            };
+            foreach (var name in requiredItems)
+            {
+                Assert.Contains(products, p => p.NameAr.Trim() == name);
+            }
+
+            // 2. Every Mojito in category 5 has exactly 4 sizes: XL(12), BLU(10), SODA(10), Sprite(10)
+            var mojitos = products.Where(p => p.CategoryId == 5).ToList();
+            Assert.True(mojitos.Count >= 22);
+            foreach (var m in mojitos)
+            {
+                Assert.Equal(4, m.Sizes.Count);
+                Assert.Contains(m.Sizes, s => s.Name == "XL" && Math.Abs(s.Price - 12.0) < 0.01);
+                Assert.Contains(m.Sizes, s => s.Name == "BLU" && Math.Abs(s.Price - 10.0) < 0.01);
+                Assert.Contains(m.Sizes, s => s.Name == "SODA" && Math.Abs(s.Price - 10.0) < 0.01);
+                Assert.Contains(m.Sizes, s => s.Name == "Sprite" && Math.Abs(s.Price - 10.0) < 0.01);
+            }
+
+            // 3. Key price & size updates match the printed menu
+            var iceLatte = products.First(p => p.NameAr == "آيس لاتيه");
+            Assert.Equal(12.0, iceLatte.Sizes.First(s => s.Name.Contains("M")).Price, 2);
+            Assert.Equal(15.0, iceLatte.Sizes.First(s => s.Name.Contains("L")).Price, 2);
+
+            Assert.Equal(15.0, products.First(p => p.NameAr == "براونيز").Price, 2);
+            Assert.Equal(18.0, products.First(p => p.NameAr == "أرجيلة سهم وقرفة").Price, 2);
+            Assert.Equal(17.0, products.First(p => p.NameAr == "سلطة سيزر").Price, 2);
+            Assert.Equal(10.0, products.First(p => p.NameAr == "سلطة تبولة").Price, 2);
+
+            var schnitzel = products.First(p => p.NameAr == "ساندويش شنيتسل");
+            Assert.Equal(12.0, schnitzel.Sizes.First(s => s.Name.Contains("صغير")).Price, 2);
+            Assert.Equal(17.0, schnitzel.Sizes.First(s => s.Name.Contains("كبير")).Price, 2);
+
+            var orangeSmoothie = products.First(p => p.NameAr == "سموذي برتقال");
+            Assert.Equal(2, orangeSmoothie.Sizes.Count);
+            Assert.Equal(13.0, orangeSmoothie.Sizes.First(s => s.Name.Contains("L")).Price, 2);
+
+            var cornetto = products.First(p => p.NameAr == "ميلك شيك كورنيتو");
+            Assert.Equal(2, cornetto.Sizes.Count);
+            Assert.Equal(15.0, cornetto.Sizes.First(s => s.Name.Contains("L")).Price, 2);
+
+            var macchiato = products.First(p => p.NameAr == "مكياتو");
+            Assert.Equal(8.0, macchiato.Sizes.First(s => s.Name.Contains("M")).Price, 2);
+            Assert.Equal(10.0, macchiato.Sizes.First(s => s.Name.Contains("L")).Price, 2);
+        }
+
+        [Fact]
+        public void PrintedMenuOneTimePatch_UpgradesExistingShopDbOnce_AndNeverOverwritesSubsequentAdminEdits()
+        {
+            // Simulate a legacy populated shop DB that hasn't received the printed menu patch yet
+            using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={AppPaths.DbPath}"))
+            {
+                conn.Open();
+                using var cmd = new Microsoft.Data.Sqlite.SqliteCommand(@"
+                    DELETE FROM app_meta WHERE key = 'menu_patch_2026_12_printed_v1';
+                    DELETE FROM products WHERE nameAr = 'ليزي كيك';
+                    UPDATE products SET price = 17.0 WHERE nameAr = 'براونيز';
+                    UPDATE products SET sizesJson = '[{""name"":""عادي"",""price"":10}]' WHERE categoryId = 5;
+                ", conn);
+                cmd.ExecuteNonQuery();
+            }
+
+            // Add a custom product owned by the shop
+            var custom = new Product { NameAr = "سلطة شيف خاصة", CategoryId = 12, Price = 22.0, Unit = "Pieces", ModifiersJson = "[]", SizesJson = "[]", RecipeJson = "{}" };
+            DatabaseHelper.SaveProduct(custom);
+
+            // First startup runs one-time patch
+            DatabaseHelper.InitializeDatabase();
+
+            var afterPatch = DatabaseHelper.GetProducts(includeArchived: false);
+            Assert.Contains(afterPatch, p => p.NameAr == "ليزي كيك" && Math.Abs(p.Price - 12.0) < 0.01);
+            Assert.Equal(15.0, afterPatch.First(p => p.NameAr == "براونيز").Price, 2);
+            Assert.Contains(afterPatch, p => p.NameAr == "سلطة شيف خاصة" && Math.Abs(p.Price - 22.0) < 0.01);
+            Assert.All(afterPatch.Where(p => p.CategoryId == 5), m => Assert.Equal(4, m.Sizes.Count));
+
+            // Subsequent Admin edit MUST NOT be reverted on next restart!
+            var brownie = afterPatch.First(p => p.NameAr == "براونيز");
+            brownie.Price = 19.0;
+            DatabaseHelper.SaveProduct(brownie);
+
+            DatabaseHelper.InitializeDatabase();
+            Assert.Equal(19.0, DatabaseHelper.GetProducts(includeArchived: false).First(p => p.Id == brownie.Id).Price, 2);
+        }
+    }
+
+    public class AutoUpdateServiceTests : IDisposable
+    {
+        private readonly string _tempDir;
+
+        public AutoUpdateServiceTests()
+        {
+            _tempDir = Path.Combine(Path.GetTempPath(), "RomaUpdaterTest_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_tempDir);
+        }
+
+        public void Dispose()
+        {
+            try { if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true); } catch { }
+        }
+
+        [Fact]
+        public void IsNewerVersion_ComparesSemVerAccurately_AndAvoidsSameVersionLoop()
+        {
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0", "v3.2.0"));
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0", "3.1.1"));
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0.0", "4.0.0"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0", "v3.1.0"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0.0", "3.1.0"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.2.0", "3.1.9"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsNewerVersion("3.1.0", "not-a-version"));
+        }
+
+        [Fact]
+        public void IsTrustedDownloadUrl_AllowsOnlyOfficialGitHubHttpsReleaseAssets()
+        {
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com/zaidwork/Tabler/releases/download/v3.2.0/Roma_Cafe_Setup_v3.2.0.exe"));
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset-2e65be/12345/Roma_Cafe_Setup_v3.2.0.exe"));
+            Assert.True(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/123/setup.exe"));
+
+            // Must REJECT HTTP, untrusted domains, other GitHub repos, and file:// URIs
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "http://github.com/zaidwork/Tabler/releases/download/v3.2.0/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com/attacker/Tabler/releases/download/v3.2.0/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://evil.example.com/github.com/zaidwork/Tabler/releases/download/v3.2.0/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "file:///C:/Windows/System32/calc.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(""));
+        }
+
+        [Fact]
+        public void VerifyFileSha256_AcceptsValidHash_AndRejectsTamperedOrMissingHash()
+        {
+            string filePath = Path.Combine(_tempDir, "sample_installer.exe");
+            byte[] payload = System.Text.Encoding.UTF8.GetBytes("ROMA-CAFE-POS-BINARY-PAYLOAD");
+            File.WriteAllBytes(filePath, payload);
+
+            string validHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payload)).ToLowerInvariant();
+            Assert.True(DoubleShoter.Services.AutoUpdateService.VerifyFileSha256(filePath, validHash));
+            Assert.True(DoubleShoter.Services.AutoUpdateService.VerifyFileSha256(filePath, validHash.ToUpperInvariant()));
+
+            // Tampered hash or missing hash MUST fail closed
+            Assert.False(DoubleShoter.Services.AutoUpdateService.VerifyFileSha256(filePath, new string('0', 64)));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.VerifyFileSha256(filePath, ""));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.VerifyFileSha256(filePath, "short"));
+        }
+
+        [Fact]
+        public void ParseLatestManifestJson_ExtractsVersionUrlHashAndNotes()
+        {
+            string manifest = @"{
+                ""version"": ""3.2.0"",
+                ""downloadUrl"": ""https://github.com/zaidwork/Tabler/releases/download/v3.2.0/Roma_Cafe_Setup_v3.2.0.exe"",
+                ""sha256"": ""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"",
+                ""releaseNotes"": ""ميزات جديدة وتحسينات سرعة""
+            }";
+
+            var info = DoubleShoter.Services.AutoUpdateService.ParseLatestManifestJson(manifest);
+            Assert.NotNull(info);
+            Assert.Equal("3.2.0", info!.Version);
+            Assert.Equal("https://github.com/zaidwork/Tabler/releases/download/v3.2.0/Roma_Cafe_Setup_v3.2.0.exe", info.DownloadUrl);
+            Assert.Equal(64, info.Sha256.Length);
+            Assert.Contains("ميزات جديدة", info.ReleaseNotes);
+
+            // Reject manifest with untrusted URL
+            string evilManifest = @"{
+                ""version"": ""9.9.9"",
+                ""downloadUrl"": ""https://evil.site/malware.exe"",
+                ""sha256"": ""aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa""
+            }";
+            Assert.Null(DoubleShoter.Services.AutoUpdateService.ParseLatestManifestJson(evilManifest));
+        }
+
+        [Fact]
+        public void IsTrustedDownloadUrl_RejectsUserInfoSpoofingPathTraversalAndCustomPorts()
+        {
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com@evil.com/zaidwork/Tabler/releases/download/v3.2.0/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com/zaidwork/Tabler/releases/download/../../other/repo/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com:8443/zaidwork/Tabler/releases/download/v3.2.0/setup.exe"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.IsTrustedDownloadUrl(
+                "https://github.com/zaidwork/Tabler/releases/download/"));
+        }
+
+        [Fact]
+        public void CreatePreUpdateBackup_CreatesIndependentReadableSqliteSnapshot()
+        {
+            DoubleShoter.Helpers.AppPaths.ConfigurePaths(_tempDir);
+            DoubleShoter.Helpers.AppPaths.EnsureDirectoriesCreated();
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+
+            string? backupPath = DoubleShoter.DataAccess.DatabaseHelper.CreatePreUpdateBackup("3.2.0");
+            Assert.False(string.IsNullOrWhiteSpace(backupPath));
+            Assert.True(File.Exists(backupPath!));
+            Assert.Contains("preupdate_v3.2.0_", Path.GetFileName(backupPath!));
+
+            using var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={backupPath};Mode=ReadOnly;Pooling=False");
+            conn.Open();
+            using var cmd = new Microsoft.Data.Sqlite.SqliteCommand("PRAGMA integrity_check;", conn);
+            string? integrity = cmd.ExecuteScalar()?.ToString();
+            Assert.Equal("ok", integrity);
+
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        }
+    }
+}

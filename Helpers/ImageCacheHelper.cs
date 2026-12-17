@@ -244,17 +244,20 @@ namespace DoubleShoter.Helpers
                 AppPaths.EnsureDirectoriesCreated();
 
                 string fetchUrl = OptimizeUrl(url, 240);
-                var response = await _httpClient.GetAsync(fetchUrl, HttpCompletionOption.ResponseContentRead).ConfigureAwait(false);
+                using var response = await _httpClient.GetAsync(fetchUrl, HttpCompletionOption.ResponseContentRead).ConfigureAwait(false);
                 if (response.IsSuccessStatusCode)
                 {
                     var data = await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false);
                     if (data != null && data.Length > 0)
                     {
-                        string tempFile = diskPath + ".tmp";
+                        string tempFile = $"{diskPath}.{Guid.NewGuid():N}.tmp";
                         await File.WriteAllBytesAsync(tempFile, data).ConfigureAwait(false);
-                        if (File.Exists(diskPath)) File.Delete(diskPath);
-                        File.Move(tempFile, diskPath);
+                        File.Move(tempFile, diskPath, true);
                     }
+                }
+                if (_ramCache.Count > 250)
+                {
+                    _ramCache.Clear();
                 }
             }
             catch (Exception ex)

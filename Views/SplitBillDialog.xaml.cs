@@ -37,7 +37,9 @@ namespace DoubleShoter.Views
             var user = DatabaseHelper.GetUsers().FirstOrDefault(u => u.Id == cashierId);
             _cashierName = user?.Username ?? "كاشير";
 
-            HeaderTextBlock.Text = $"تقسيم الفاتورة - طاولة {_table.Number}";
+            HeaderTextBlock.Text = _table.IsTakeaway
+                ? $"تقسيم الفاتورة - طلب سفري #{_order.Id}"
+                : $"تقسيم الفاتورة - طاولة {_table.Number}";
             OrderTotalTextBlock.Text = $"{_originalTotal:F2} ₪";
 
             LoadItems();
@@ -66,8 +68,13 @@ namespace DoubleShoter.Views
             double selectedTotal = 0;
             if (SplitTabControl.SelectedIndex == 0)
             {
-                // Mode 0: Split by Items
-                selectedTotal = _splitItems.Where(i => i.IsSelected).Sum(i => i.TotalPrice);
+                // Mode 0: Split by Items (apply proportional discount if parent order has a discount)
+                double rawSelected = _splitItems.Where(i => i.IsSelected).Sum(i => i.TotalPrice);
+                double rawAll = _splitItems.Sum(i => i.Price * i.MaxQuantity);
+                double propDiscount = (_order.Discount > 0 && rawAll > 0)
+                    ? Math.Round(_order.Discount * (rawSelected / rawAll), 2)
+                    : 0;
+                selectedTotal = Math.Min(_originalTotal, Math.Max(0, Math.Round(rawSelected - propDiscount, 2)));
             }
             else if (SplitTabControl.SelectedIndex == 1)
             {
@@ -118,13 +125,15 @@ namespace DoubleShoter.Views
         private void ProcessCheckout(string paymentMethod)
         {
             double paidTotal = 0;
+            double paidDiscount = 0;
+            double remainingDiscount = _order.Discount;
             var paidItemsList = new List<OrderItem>();
             var remainingItemsList = new List<OrderItem>();
             double remainingTotal = 0;
 
             if (SplitTabControl.SelectedIndex == 0)
             {
-                // Mode 0: Split by Items
+                // Mode 0: Split by Items (preserve SelectedSize & Note)
                 paidItemsList = _splitItems
                     .Where(i => i.IsSelected && i.SelectedQuantity > 0)
                     .Select(i => new OrderItem
@@ -133,7 +142,9 @@ namespace DoubleShoter.Views
                         NameAr = i.OriginalItem.NameAr,
                         Quantity = i.SelectedQuantity,
                         Price = i.OriginalItem.Price,
-                        Modifiers = i.OriginalItem.Modifiers
+                        Modifiers = i.OriginalItem.Modifiers,
+                        SelectedSize = i.OriginalItem.SelectedSize ?? string.Empty,
+                        Note = i.OriginalItem.Note ?? string.Empty
                     })
                     .ToList();
 
@@ -143,8 +154,17 @@ namespace DoubleShoter.Views
                     return;
                 }
 
-                paidTotal = paidItemsList.Sum(i => i.Quantity * i.Price);
-                remainingTotal = Math.Max(0, _originalTotal - paidTotal);
+                double rawPaid = paidItemsList.Sum(i => i.Quantity * i.Price);
+                double rawAll = _splitItems.Sum(i => i.Price * i.MaxQuantity);
+                if (_order.Discount > 0 && rawAll > 0)
+                {
+                    paidDiscount = Math.Round(_order.Discount * (rawPaid / rawAll), 2);
+                    if (paidDiscount > _order.Discount) paidDiscount = _order.Discount;
+                }
+
+                paidTotal = Math.Min(_originalTotal, Math.Max(0, Math.Round(rawPaid - paidDiscount, 2)));
+                remainingDiscount = Math.Max(0, Math.Round(_order.Discount - paidDiscount, 2));
+                remainingTotal = Math.Max(0, Math.Round(_originalTotal - paidTotal, 2));
 
                 foreach (var item in _splitItems)
                 {
@@ -157,7 +177,9 @@ namespace DoubleShoter.Views
                             NameAr = item.OriginalItem.NameAr,
                             Quantity = remQty,
                             Price = item.OriginalItem.Price,
-                            Modifiers = item.OriginalItem.Modifiers
+                            Modifiers = item.OriginalItem.Modifiers,
+                            SelectedSize = item.OriginalItem.SelectedSize ?? string.Empty,
+                            Note = item.OriginalItem.Note ?? string.Empty
                         });
                     }
                 }
@@ -181,15 +203,22 @@ namespace DoubleShoter.Views
                     return;
                 }
 
-                if (paidTotal > _originalTotal)
+                if (paidTotal > _originalTotal + 0.001)
                 {
                     MessageBox.Show($"المبلغ المدخل ({paidTotal:F2} ₪) يتجاوز الحساب الكلي للطاولة ({_originalTotal:F2} ₪).");
                     return;
                 }
 
-                remainingTotal = Math.Max(0, _originalTotal - paidTotal);
+                paidTotal = Math.Min(paidTotal, _originalTotal);
+                remainingTotal = Math.Max(0, Math.Round(_originalTotal - paidTotal, 2));
+                // Keep existing order discount attached until final payment or reconcile cleanly on final split
+                if (remainingTotal <= 0.01)
+                {
+                    paidDiscount = _order.Discount;
+                    remainingDiscount = 0;
+                }
 
-                // Create a dummy order item for the paid portion
+                // Create a virtual order item for the paid portion
                 paidItemsList.Add(new OrderItem
                 {
                     ProductId = 0,
@@ -199,7 +228,7 @@ namespace DoubleShoter.Views
                     Modifiers = ""
                 });
 
-                // The remaining items are the original items, plus the new negative discount item
+                // The remaining items are the original items, plus the new negative credit line
                 remainingItemsList = JsonSerializer.Deserialize<List<OrderItem>>(_order.ItemsJson) ?? new List<OrderItem>();
                 remainingItemsList.Add(new OrderItem
                 {
@@ -216,6 +245,7 @@ namespace DoubleShoter.Views
             {
                 remainingItemsList.Clear();
                 remainingTotal = 0;
+                remainingDiscount = 0;
             }
 
             string paidItemsJson = JsonSerializer.Serialize(paidItemsList);
@@ -250,7 +280,7 @@ namespace DoubleShoter.Views
 
             try
             {
-                DatabaseHelper.ProcessPartialPayment(
+                int newOrderId = DatabaseHelper.ProcessPartialPayment(
                     _table.Id,
                     _order.Id,
                     _cashierId,
@@ -260,10 +290,14 @@ namespace DoubleShoter.Views
                     remainingItemsJson,
                     remainingTotal,
                     debtorId,
-                    debtNotes
+                    debtNotes,
+                    paidDiscount,
+                    remainingDiscount
                 );
 
-                // Print receipt for the paid portion
+                int receiptOrderId = newOrderId > 0 ? newOrderId : _order.Id;
+
+                // Print receipt for the paid portion (preserving SelectedSize & Note, opening drawer ONLY on Cash)
                 try
                 {
                     var posItems = paidItemsList.Select(i => new POSOrderItem
@@ -273,26 +307,30 @@ namespace DoubleShoter.Views
                         BasePrice = i.Price,
                         Quantity = i.Quantity,
                         Modifiers = i.Modifiers,
+                        SelectedSize = i.SelectedSize ?? string.Empty,
                         Note = i.Note ?? string.Empty
                     }).ToList();
 
                     SettingsHelper.Load();
                     if (SettingsHelper.Current.AutoPrintOnPayment && !string.IsNullOrEmpty(SettingsHelper.Current.PrinterName))
                     {
-                        PrinterHelper.PrintReceiptDirect(
+                        PrinterHelper.PrintReceiptDirectWithOptions(
                             _table.Number,
-                            _order.Id,
+                            receiptOrderId,
                             _cashierName,
                             posItems,
                             paidTotal,
-                            0,
+                            paidDiscount,
                             _order.Notes ?? string.Empty,
                             "إيصال دفع جزئي (تقسيم الفاتورة)",
+                            openCashDrawer: paymentMethod == "Cash",
+                            requireAllPrinters: false,
                             SettingsHelper.Current.PrinterName);
                     }
                     else
                     {
-                        var printWin = new PrintReceiptView(_table.Number, _order.Id, _cashierName, posItems, paidTotal, _order.Notes ?? string.Empty);
+                        var printWin = new PrintReceiptView(_table.Number, receiptOrderId, _cashierName, posItems, paidTotal, _order.Notes ?? string.Empty);
+                        printWin.Discount = paidDiscount;
                         printWin.Owner = this.Owner ?? Application.Current.MainWindow;
                         printWin.ShowDialog();
                     }
@@ -304,13 +342,19 @@ namespace DoubleShoter.Views
 
                 if (remainingItemsList.Count == 0 || remainingTotal <= 0.01)
                 {
-                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(_table.Id, _table.Number, _order.Id, "Paid");
+                    if (!_table.IsTakeaway && _table.Number > 0)
+                    {
+                        _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(_table.Id, _table.Number, _order.Id, "Paid");
+                    }
                     MessageBox.Show("تم سداد كامل الفاتورة بنجاح. تم تحرير الطاولة.", "اكتمل الدفع", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 else
                 {
-                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncOrderToCloudAsync(_table.Id, _table.Number, _cashierName, remainingItemsList, remainingTotal, 0, _order.Notes);
-                    MessageBox.Show($"تم سداد جزء من الفاتورة بنجاح. المتبقي على الطاولة: {remainingTotal:F2} ₪", "تم الدفع الجزئي", MessageBoxButton.OK, MessageBoxImage.Information);
+                    if (!_table.IsTakeaway && _table.Number > 0)
+                    {
+                        _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncOrderToCloudAsync(_table.Id, _table.Number, _cashierName, remainingItemsList, remainingTotal, remainingDiscount, _order.Notes);
+                    }
+                    MessageBox.Show($"تم سداد جزء من الفاتورة بنجاح. المتبقي على الفاتورة: {remainingTotal:F2} ₪", "تم الدفع الجزئي", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
 
                 this.DialogResult = true;
@@ -364,8 +408,13 @@ namespace DoubleShoter.Views
             var textBox = sender as TextBox;
             if (textBox == null) return;
 
-            string newText = textBox.Text.Insert(textBox.CaretIndex, e.Text);
-            bool isValid = System.Text.RegularExpressions.Regex.IsMatch(newText, @"^\d*\.?\d{0,2}$");
+            string normalizedInput = DoubleShoter.Helpers.NumberParser.NormalizeDigits(e.Text);
+            string current = textBox.Text ?? string.Empty;
+            int selStart = Math.Clamp(textBox.SelectionStart, 0, current.Length);
+            int selLen = Math.Clamp(textBox.SelectionLength, 0, current.Length - selStart);
+            string candidate = current.Remove(selStart, selLen).Insert(selStart, normalizedInput);
+            candidate = DoubleShoter.Helpers.NumberParser.NormalizeDigits(candidate);
+            bool isValid = System.Text.RegularExpressions.Regex.IsMatch(candidate, @"^\d*\.?\d{0,2}$");
             e.Handled = !isValid;
         }
 

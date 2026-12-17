@@ -58,6 +58,8 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async System.Threading.Tasks.Task RefreshReport()
         {
+            try
+            {
             var from = FromDate;
             var to = ToDate;
             var data = await System.Threading.Tasks.Task.Run(() =>
@@ -139,13 +141,14 @@ namespace DoubleShoter.ViewModels
                 DebtPercentage = 0;
             }
 
-            // Calculate Itemized Sales
+            // Calculate Itemized Sales (skip virtual partial-payment credit rows where ProductId <= 0)
             var itemMap = new Dictionary<int, ItemSaleSummary>();
             foreach (var order in orders)
             {
                 var items = JsonSerializer.Deserialize<List<OrderItem>>(order.ItemsJson) ?? new List<OrderItem>();
                 foreach (var item in items)
                 {
+                    if (item.ProductId <= 0) continue;
                     if (itemMap.TryGetValue(item.ProductId, out var summary))
                     {
                         summary.QuantitySold += item.Quantity;
@@ -199,7 +202,8 @@ namespace DoubleShoter.ViewModels
 
             foreach (var order in orders)
             {
-                int hour = order.CreatedAt.Hour;
+                var effectiveTime = order.CompletedAt ?? order.CreatedAt;
+                int hour = effectiveTime.Hour;
                 if (hourlyData.TryGetValue(hour, out var summary))
                 {
                     summary.OrdersCount++;
@@ -234,7 +238,7 @@ namespace DoubleShoter.ViewModels
 
             foreach (var order in orders)
             {
-                var date = order.CreatedAt.Date;
+                var date = (order.CompletedAt ?? order.CreatedAt).Date;
                 if (dailyData.TryGetValue(date, out var summary))
                 {
                     summary.TotalSales += order.Total;
@@ -292,6 +296,11 @@ namespace DoubleShoter.ViewModels
             }
 
             FilterAuditLogs();
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"حدث خطأ أثناء تحميل التقارير: {ex.Message}", "خطأ في التقارير", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
         }
 
         partial void OnAuditSearchQueryChanged(string value)

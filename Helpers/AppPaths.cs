@@ -5,22 +5,28 @@ namespace DoubleShoter.Helpers
 {
     public static class AppPaths
     {
-        public static string AppDataFolder { get; }
-        public static string DbPath { get; }
-        public static string SettingsPath { get; }
-        public static string ImagesPath { get; }
-        public static string LogPath { get; }
-        public static string OldLogPath { get; }
+        public static string AppDataFolder { get; private set; } = string.Empty;
+        public static string DbPath { get; private set; } = string.Empty;
+        public static string SettingsPath { get; private set; } = string.Empty;
+        public static string ImagesPath { get; private set; } = string.Empty;
+        public static string LogPath { get; private set; } = string.Empty;
+        public static string OldLogPath { get; private set; } = string.Empty;
 
-        public static string AutoBackupsPath { get; }
+        public static string AutoBackupsPath { get; private set; } = string.Empty;
 
         static AppPaths()
         {
-            // Set AppDataFolder to %localappdata%\DoubleShoter
-            AppDataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DoubleShoter");
-            
-            // Define subpaths
-            DbPath = Path.Combine(AppDataFolder, "double_shoter.db");
+            string? overrideDir = Environment.GetEnvironmentVariable("ROMA_APPDATA_OVERRIDE");
+            string root = !string.IsNullOrWhiteSpace(overrideDir)
+                ? overrideDir
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RomaCafe");
+            ConfigurePaths(root);
+        }
+
+        public static void ConfigurePaths(string rootFolder)
+        {
+            AppDataFolder = rootFolder;
+            DbPath = Path.Combine(AppDataFolder, "roma_cafe.db");
             SettingsPath = Path.Combine(AppDataFolder, "app_settings.json");
             ImagesPath = Path.Combine(AppDataFolder, "Images");
             AutoBackupsPath = Path.Combine(AppDataFolder, "AutoBackups");
@@ -51,23 +57,26 @@ namespace DoubleShoter.Helpers
             }
         }
 
-        public static void MigrateIfNeeded()
+        public static void MigrateIfNeeded(bool forceOverwriteImages = false)
         {
             try
             {
                 EnsureDirectoriesCreated();
 
                 string oldBaseDir = AppDomain.CurrentDomain.BaseDirectory;
-                string oldDbPath = Path.Combine(oldBaseDir, "double_shoter.db");
+                string oldDbPath = Path.Combine(oldBaseDir, "roma_cafe.db");
+                if (!File.Exists(oldDbPath)) oldDbPath = Path.Combine(oldBaseDir, "double_shoter.db");
                 string oldSettingsPath = Path.Combine(oldBaseDir, "app_settings.json");
                 string oldImagesPath = Path.Combine(oldBaseDir, "Images");
 
-                // 1. Migrate Database (if not present in AppData)
+                // 1. Migrate Database (if not present in AppData, including WAL/SHM siblings if present)
                 if (File.Exists(oldDbPath) && !File.Exists(DbPath))
                 {
                     try
                     {
                         File.Copy(oldDbPath, DbPath, false);
+                        if (File.Exists(oldDbPath + "-wal")) File.Copy(oldDbPath + "-wal", DbPath + "-wal", true);
+                        if (File.Exists(oldDbPath + "-shm")) File.Copy(oldDbPath + "-shm", DbPath + "-shm", true);
                     }
                     catch (Exception ex)
                     {
@@ -88,7 +97,23 @@ namespace DoubleShoter.Helpers
                     }
                 }
 
+                // 2b. Sync official menu JSON to AppData
+                string oldMenuJsonPath = Path.Combine(oldBaseDir, "roma_menu.json");
+                string destMenuJsonPath = Path.Combine(AppDataFolder, "roma_menu.json");
+                if (File.Exists(oldMenuJsonPath))
+                {
+                    try
+                    {
+                        File.Copy(oldMenuJsonPath, destMenuJsonPath, true);
+                    }
+                    catch (Exception ex)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Failed to sync menu json: {ex.Message}");
+                    }
+                }
+
                 // 3. Migrate Images from BaseDirectory\Images to AppData\Images
+                // Only copy missing images on normal startup so owner custom photos are NEVER clobbered!
                 if (Directory.Exists(oldImagesPath))
                 {
                     try
@@ -99,9 +124,9 @@ namespace DoubleShoter.Helpers
                             if (string.IsNullOrEmpty(fileName)) continue;
 
                             string destFile = Path.Combine(ImagesPath, fileName);
-                            if (!File.Exists(destFile))
+                            if (forceOverwriteImages || !File.Exists(destFile))
                             {
-                                File.Copy(file, destFile, false);
+                                File.Copy(file, destFile, forceOverwriteImages);
                             }
                         }
                     }

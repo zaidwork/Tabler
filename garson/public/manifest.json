@@ -1,13 +1,13 @@
 {
-  "name": "OMERTA Cafe - تطبيق الجارسون",
-  "short_name": "OMERTA Garson",
-  "description": "تطبيق طلبات الطاولات المتزامن مع الكاشير - أوميرتا كافيه",
+  "name": "ROMA Cafe - نظام الجارسون v3.1",
+  "short_name": "ROMA Garson v3.1",
+  "description": "تطبيق طلبات الطاولات المتزامن مع الكاشير - روما كافيه v3.1",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "portrait-primary",
   "background_color": "#120A04",
-  "theme_color": "#120A04",
+  "theme_color": "#D4A373",
   "icons": [
     {
       "src": "/icon.png",

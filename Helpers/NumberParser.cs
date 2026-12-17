@@ -28,6 +28,10 @@ namespace DoubleShoter.Helpers
                 {
                     sb.Append('.');
                 }
+                else if (c == '٬') // Arabic thousands separator
+                {
+                    sb.Append(',');
+                }
                 else
                 {
                     sb.Append(c);
@@ -37,38 +41,67 @@ namespace DoubleShoter.Helpers
         }
 
         /// <summary>
-        /// Parses a string representing a double value safely, supporting both dot '.' and comma ',' decimal separators and Arabic numerals.
+        /// Safely parses a finite double value supporting Arabic/Persian numerals,
+        /// comma decimals ("12,50" -> 12.50), dot decimals ("12.50" -> 12.50),
+        /// and mixed thousands+decimal ("1,250.50" -> 1250.50). Rejects NaN and Infinity.
         /// </summary>
         public static bool TryParseDouble(string? input, out double value)
         {
             value = 0.0;
             if (string.IsNullOrWhiteSpace(input)) return false;
 
-            string cleaned = NormalizeDigits(input);
+            string cleaned = NormalizeDigits(input).Replace(" ", "").Replace("\u00A0", "");
+            if (string.IsNullOrEmpty(cleaned)) return false;
 
-            // Try InvariantCulture (e.g. "12.34")
-            if (double.TryParse(cleaned, NumberStyles.Any, CultureInfo.InvariantCulture, out value))
+            int lastDot = cleaned.LastIndexOf('.');
+            int lastComma = cleaned.LastIndexOf(',');
+
+            string canonical;
+            if (lastDot >= 0 && lastComma >= 0)
             {
-                return true;
+                // Both separators present: whichever appears last is the decimal separator
+                if (lastComma > lastDot)
+                {
+                    // e.g. "1.250,50" -> "1250.50"
+                    canonical = cleaned.Replace(".", "").Replace(',', '.');
+                }
+                else
+                {
+                    // e.g. "1,250.50" -> "1250.50"
+                    canonical = cleaned.Replace(",", "");
+                }
+            }
+            else if (lastComma >= 0)
+            {
+                // Only comma(s) present
+                int commaCount = 0;
+                for (int i = 0; i < cleaned.Length; i++)
+                {
+                    if (cleaned[i] == ',') commaCount++;
+                }
+
+                if (commaCount == 1)
+                {
+                    // Single comma: treat as decimal separator (e.g. "12,50" -> 12.50, "0,75" -> 0.75)
+                    // unless it's clearly a 3-digit grouping like "1,000" where digits before comma <= 3 and after == 3 AND user typed thousands
+                    // In POS currency inputs (₪), "12,50" / "1,5" / "10,250" are almost always decimal; treat single comma as decimal point.
+                    canonical = cleaned.Replace(',', '.');
+                }
+                else
+                {
+                    // Multiple commas (e.g. "1,000,000") -> thousands separators
+                    canonical = cleaned.Replace(",", "");
+                }
+            }
+            else
+            {
+                canonical = cleaned;
             }
 
-            // Try CurrentCulture (e.g. "12,34" in Arabic/German Windows settings)
-            if (double.TryParse(cleaned, NumberStyles.Any, CultureInfo.CurrentCulture, out value))
+            const NumberStyles safeStyles = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
+            if (double.TryParse(canonical, safeStyles, CultureInfo.InvariantCulture, out double parsed) && double.IsFinite(parsed))
             {
-                return true;
-            }
-
-            // Fallback 1: Replace comma with dot and parse as InvariantCulture
-            string normDot = cleaned.Replace(',', '.');
-            if (double.TryParse(normDot, NumberStyles.Any, CultureInfo.InvariantCulture, out value))
-            {
-                return true;
-            }
-
-            // Fallback 2: Replace dot with comma and parse as CurrentCulture
-            string normComma = cleaned.Replace('.', ',');
-            if (double.TryParse(normComma, NumberStyles.Any, CultureInfo.CurrentCulture, out value))
-            {
+                value = parsed;
                 return true;
             }
 
@@ -76,34 +109,32 @@ namespace DoubleShoter.Helpers
         }
 
         /// <summary>
-        /// Parses a string representing an integer safely, supporting Arabic and Persian numerals.
+        /// Safely parses an integer supporting Arabic and Persian numerals, rejecting overflow/NaN/Infinity.
         /// </summary>
         public static bool TryParseInt(string? input, out int value)
         {
             value = 0;
             if (string.IsNullOrWhiteSpace(input)) return false;
 
-            string cleaned = NormalizeDigits(input);
+            string cleaned = NormalizeDigits(input).Replace(" ", "").Replace("\u00A0", "");
+            if (string.IsNullOrEmpty(cleaned)) return false;
 
-            if (int.TryParse(cleaned, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+            if (int.TryParse(cleaned, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out value))
             {
                 return true;
             }
 
-            if (int.TryParse(cleaned, NumberStyles.Integer, CultureInfo.CurrentCulture, out value))
-            {
-                return true;
-            }
-
-            // If it contains a decimal point like "1.0", try parsing as double and casting
             if (TryParseDouble(cleaned, out double dVal))
             {
-                value = (int)Math.Round(dVal);
-                return true;
+                double rounded = Math.Round(dVal, MidpointRounding.AwayFromZero);
+                if (double.IsFinite(rounded) && rounded >= int.MinValue && rounded <= int.MaxValue)
+                {
+                    value = (int)rounded;
+                    return true;
+                }
             }
 
             return false;
         }
     }
 }
-

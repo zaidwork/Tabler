@@ -10,6 +10,7 @@ namespace DoubleShoter.Views
 
         // ── Preview WebView2 state (for display in the panel) ─────────────
         private bool _previewInitialized = false;
+        private readonly System.Threading.SemaphoreSlim _previewInitLock = new(1, 1);
         private System.Windows.Threading.DispatcherTimer? _titleTimer;
 
         public MainWindow()
@@ -25,11 +26,10 @@ namespace DoubleShoter.Views
 
         private void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
-            // 1. Start the title polling timer
+            // 1. Prepare title polling timer (starts lazily only when YouTube panel/mini-player is open)
             _titleTimer = new System.Windows.Threading.DispatcherTimer();
             _titleTimer.Interval = System.TimeSpan.FromSeconds(2);
             _titleTimer.Tick += TitleTimer_Tick;
-            _titleTimer.Start();
 
             // 2. Register to VM property changed for lazy loading WebView2
             if (DataContext is ViewModels.MainViewModel vm)
@@ -42,16 +42,43 @@ namespace DoubleShoter.Views
         {
             if (e.PropertyName == "IsYoutubeVisible" || e.PropertyName == "IsYoutubeMiniVisible")
             {
-                if (DataContext is ViewModels.MainViewModel vm && (vm.IsYoutubeVisible || vm.IsYoutubeMiniVisible))
+                if (DataContext is ViewModels.MainViewModel vm)
                 {
-                    await InitializePreviewAsync();
+                    bool anyYoutubeOpen = vm.IsYoutubeVisible || vm.IsYoutubeMiniVisible;
+                    if (anyYoutubeOpen)
+                    {
+                        _titleTimer?.Start();
+                        await InitializePreviewAsync();
+                    }
+                    else
+                    {
+                        _titleTimer?.Stop();
+                    }
                 }
             }
         }
 
         private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
         {
-            // Clean shutdown
+            try
+            {
+                if (_titleTimer != null)
+                {
+                    _titleTimer.Stop();
+                    _titleTimer.Tick -= TitleTimer_Tick;
+                    _titleTimer = null;
+                }
+
+                if (DataContext is ViewModels.MainViewModel vm)
+                {
+                    vm.PropertyChanged -= Vm_PropertyChanged;
+                    vm.Cleanup();
+                }
+
+                YoutubePreviewWebView?.Dispose();
+                _previewInitLock.Dispose();
+            }
+            catch { }
         }
 
         // ══════════════════════════════════════════════════════════════════
@@ -62,11 +89,13 @@ namespace DoubleShoter.Views
         {
             if (_previewInitialized) return;
 
+            await _previewInitLock.WaitAsync();
             try
             {
+                if (_previewInitialized) return;
+
                 string cacheFolder = System.IO.Path.Combine(
-                    System.Environment.GetFolderPath(System.Environment.SpecialFolder.LocalApplicationData),
-                    "DoubleShoter", "WebView2Cache");
+                    DoubleShoter.Helpers.AppPaths.AppDataFolder, "WebView2Cache");
                 System.IO.Directory.CreateDirectory(cacheFolder);
 
                 // Performance optimizations for low-spec cashier environments
@@ -117,12 +146,21 @@ namespace DoubleShoter.Views
                     await InjectPreviewScriptAsync();
                 };
 
-                // Auto-recover only from critical rendering or browser process crashes, not temporary GPU/renderer unresponsive states
+                // Handle WebView2 crashes safely: RenderProcessExited can reload, BrowserProcessExited requires re-init
                 YoutubePreviewWebView.CoreWebView2.ProcessFailed += (s, ev) =>
                 {
                     System.Diagnostics.Debug.WriteLine($"WebView2 process failed: {ev.ProcessFailedKind}, reason: {ev.Reason}");
-                    if (ev.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.RenderProcessExited ||
-                        ev.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                    if (ev.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.BrowserProcessExited)
+                    {
+                        _previewInitialized = false;
+                        Dispatcher.BeginInvoke(() =>
+                        {
+                            WebViewErrorCard.Visibility = Visibility.Visible;
+                            TxtWebViewErrorDetails.Text = "توقف مشغل WebView2 بشكل مفاجئ. اضغط إعادة المحاولة.";
+                            TxtWebViewErrorDetails.Visibility = Visibility.Visible;
+                        });
+                    }
+                    else if (ev.ProcessFailedKind == Microsoft.Web.WebView2.Core.CoreWebView2ProcessFailedKind.RenderProcessExited)
                     {
                         try
                         {
@@ -144,6 +182,10 @@ namespace DoubleShoter.Views
                 TxtWebViewErrorDetails.Text       = $"تفاصيل: {ex.Message}";
                 TxtWebViewErrorDetails.Visibility = Visibility.Visible;
             }
+            finally
+            {
+                try { _previewInitLock.Release(); } catch { }
+            }
         }
 
         private async System.Threading.Tasks.Task InjectPreviewScriptAsync()
@@ -153,6 +195,9 @@ namespace DoubleShoter.Views
                 if (YoutubePreviewWebView.CoreWebView2 == null) return;
                 await YoutubePreviewWebView.ExecuteScriptAsync(@"
                     (function() {
+                        if (window.__romaPreviewInjected) return;
+                        window.__romaPreviewInjected = true;
+
                         // ── Ad Blocker ──────────────────────────────────────────
                         var s = document.createElement('style');
                         s.innerHTML = `
@@ -163,7 +208,7 @@ namespace DoubleShoter.Views
                             ytd-display-ad-renderer,
                             .ad-showing, .ad-interrupting { display:none!important }
                         `;
-                        document.head.appendChild(s);
+                        (document.head || document.documentElement).appendChild(s);
 
                         // Unmute all videos (this is the single main audio source now)
                         function unmuteAll() {
@@ -222,59 +267,31 @@ namespace DoubleShoter.Views
             await InitializePreviewAsync();
         }
 
-        private async void BtnInstallWebView_Click(object sender, RoutedEventArgs e)
+        private void BtnInstallWebView_Click(object sender, RoutedEventArgs e)
         {
-            if (sender is Button btn) { btn.IsEnabled = false; btn.Content = "جاري التحميل..."; }
-
             try
             {
-                string tempPath = System.IO.Path.Combine(
-                    System.IO.Path.GetTempPath(), "MicrosoftEdgeWebview2Setup.exe");
-
-                using (var client = new System.Net.Http.HttpClient())
+                // Safely open the official Microsoft Edge WebView2 download page instead of executing an unverified binary from %TEMP%
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
-                    var response = await client.GetAsync(
-                        "https://go.microsoft.com/fwlink/p/?LinkId=2124703");
-                    response.EnsureSuccessStatusCode();
-                    using var fs = new System.IO.FileStream(
-                        tempPath, System.IO.FileMode.Create,
-                        System.IO.FileAccess.Write, System.IO.FileShare.None);
-                    await response.Content.CopyToAsync(fs);
-                }
-
-                if (sender is Button b2) b2.Content = "جاري التثبيت...";
-
-                int exitCode = -1;
-                await System.Threading.Tasks.Task.Run(() =>
-                {
-                    using var proc = System.Diagnostics.Process.Start(
-                        new System.Diagnostics.ProcessStartInfo
-                        {
-                            FileName        = tempPath,
-                            UseShellExecute = true,
-                            Verb            = "runas"
-                        });
-                    proc?.WaitForExit();
-                    exitCode = proc?.ExitCode ?? -1;
+                    FileName = "https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section",
+                    UseShellExecute = true
                 });
-
-                if (exitCode == 0)
-                {
-                    if (sender is Button b3) b3.Content = "تم التثبيت بنجاح!";
-                    await System.Threading.Tasks.Task.Delay(1200);
-                    _previewInitialized                 = false;
-                    WebViewErrorCard.Visibility = Visibility.Collapsed;
-                    await InitializePreviewAsync();
-                }
-                else throw new System.Exception($"رمز الخطأ: {exitCode}");
+                System.Windows.MessageBox.Show(
+                    "تم فتح الصفحة الرسمية لمايكروسوفت لتحميل Microsoft Edge WebView2 Runtime.\nبعد التثبيت اضغط على زر (إعادة المحاولة).",
+                    "تثبيت WebView2",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information,
+                    MessageBoxResult.OK,
+                    MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
             }
             catch (System.Exception ex)
             {
                 System.Windows.MessageBox.Show(
-                    $"فشل تثبيت WebView2:\n{ex.Message}\nيرجى المحاولة يدوياً.");
-                if (sender is Button b4) { b4.IsEnabled = true; b4.Content = "تثبيت تلقائي لـ WebView2"; }
-                TxtWebViewErrorDetails.Text       = $"فشل: {ex.Message}";
-                TxtWebViewErrorDetails.Visibility = Visibility.Visible;
+                    $"تعذر فتح صفحة التحميل:\n{ex.Message}",
+                    "خطأ",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
             }
         }
 

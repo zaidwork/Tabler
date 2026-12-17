@@ -98,9 +98,31 @@ namespace DoubleShoter.ViewModels
         {
             DoubleShoter.Helpers.SoundHelper.PlayClick();
             if (IsOpeningShiftState)
-                StartingCashInput = string.Empty;
+            {
+                if (string.IsNullOrEmpty(StartingCashInput))
+                {
+                    CancelOpenShift();
+                }
+                else
+                {
+                    StartingCashInput = string.Empty;
+                }
+            }
             else
+            {
                 PinInput = string.Empty;
+            }
+        }
+
+        [RelayCommand]
+        private void CancelOpenShift()
+        {
+            DoubleShoter.Helpers.SoundHelper.PlayClick();
+            IsOpeningShiftState = false;
+            StartingCashInput = string.Empty;
+            PinInput = string.Empty;
+            _pendingUser = null;
+            StatusMessage = string.Empty;
         }
 
         [RelayCommand]
@@ -134,7 +156,10 @@ namespace DoubleShoter.ViewModels
             }
 
             // 🛡️ Strict Role Segregation: Waiters can only use the Waiter Web App
-            if (user.Role == "Waiter" || user.Role == "جارسون")
+            string normalizedRole = (user.Role ?? string.Empty).Trim();
+            if (normalizedRole.Equals("Waiter", StringComparison.OrdinalIgnoreCase) ||
+                normalizedRole == "جارسون" ||
+                normalizedRole == "جرسون")
             {
                 StatusMessage = "عذراً، هذا الحساب مخصص لتطبيق الجارسون على الهاتف فقط.";
                 PinInput = string.Empty;
@@ -156,7 +181,7 @@ namespace DoubleShoter.ViewModels
             else
             {
                 // 👑 Admin always has immediate access to the currently active shift
-                if (user.Role == "Admin")
+                if (MainViewModel.IsAdminRole(user.Role))
                 {
                     LoginSuccess(user, currentShift);
                     return;
@@ -225,7 +250,7 @@ namespace DoubleShoter.ViewModels
             _mainViewModel.ActiveShift = shift;
             
             // Navigate based on role
-            if (user.Role == "Admin")
+            if (MainViewModel.IsAdminRole(user.Role))
             {
                 _mainViewModel.NavigateToAdmin();
             }

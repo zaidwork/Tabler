@@ -11,7 +11,7 @@
             <ResourceDictionary.MergedDictionaries>
                 <ResourceDictionary Source="pack://application:,,,/MaterialDesignThemes.Wpf;component/Themes/MaterialDesignTheme.Light.xaml" />
                 <ResourceDictionary Source="pack://application:,,,/MaterialDesignThemes.Wpf;component/Themes/MaterialDesign3.Defaults.xaml" />
-                <ResourceDictionary Source="pack://application:,,,/MaterialDesignColors;component/Themes/Recommended/Primary/MaterialDesignColor.Brown.xaml" />
+                <ResourceDictionary Source="pack://application:,,,/MaterialDesignColors;component/Themes/Recommended/Primary/MaterialDesignColor.Red.xaml" />
                 <ResourceDictionary Source="pack://application:,,,/MaterialDesignColors;component/Themes/Recommended/Secondary/MaterialDesignColor.Amber.xaml" />
             </ResourceDictionary.MergedDictionaries>
 
@@ -20,19 +20,27 @@
             <helpers:StringToVisibilityConverter x:Key="StringToVisibilityConverter" />
             <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter" />
             
-            <!-- Design Palette -->
-            <SolidColorBrush x:Key="PrimaryBrush" Color="#8C6239" />
-            <SolidColorBrush x:Key="CoffeeDeepBrush" Color="#3F2305" />
-            <SolidColorBrush x:Key="CoffeeWarmBrush" Color="#8C6239" />
-            <SolidColorBrush x:Key="CoffeeLatteBrush" Color="#D4A373" />
-            <SolidColorBrush x:Key="CoffeeCreamBrush" Color="#F5EBE0" />
-            <SolidColorBrush x:Key="CoffeeLightTanBrush" Color="#E3D5CA" />
-            <SolidColorBrush x:Key="CoffeeDarkTextBrush" Color="#3F2305" />
-            <SolidColorBrush x:Key="CoffeeLightTextBrush" Color="#F5EBE0" />
+            <!-- Roma Design Palette: Luxury Wine Burgundy & Warm Ivory -->
+            <SolidColorBrush x:Key="PrimaryBrush" Color="#722F37" />
+            <SolidColorBrush x:Key="CoffeeDeepBrush" Color="#3B0B14" />
+            <SolidColorBrush x:Key="CoffeeWarmBrush" Color="#722F37" />
+            <SolidColorBrush x:Key="CoffeeLatteBrush" Color="#C9937E" />
+            <SolidColorBrush x:Key="CoffeeCreamBrush" Color="#FAF7F2" />
+            <SolidColorBrush x:Key="CoffeeLightTanBrush" Color="#E5D8CC" />
+            <SolidColorBrush x:Key="CoffeeDarkTextBrush" Color="#2A0B10" />
+            <SolidColorBrush x:Key="CoffeeLightTextBrush" Color="#FAF7F2" />
             <SolidColorBrush x:Key="SuccessBrush" Color="#2D6A4F" />
             <SolidColorBrush x:Key="AlertBrush" Color="#A4161A" />
             <SolidColorBrush x:Key="WhiteBrush" Color="#FFFFFF" />
-            <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FAFAFA" />
+            <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FFFFFF" />
+
+            <!-- Explicit Roma Color Palette -->
+            <SolidColorBrush x:Key="RomaBurgundyBrush" Color="#722F37" />
+            <SolidColorBrush x:Key="RomaDeepBurgundyBrush" Color="#3B0B14" />
+            <SolidColorBrush x:Key="RomaDarkBgBrush" Color="#22060B" />
+            <SolidColorBrush x:Key="RomaIvoryBrush" Color="#FAF7F2" />
+            <SolidColorBrush x:Key="RomaIvoryTanBrush" Color="#E5D8CC" />
+            <SolidColorBrush x:Key="RomaAccentRoseBrush" Color="#C9937E" />
 
             <FontFamily x:Key="CairoFont">Cairo, Tajawal, Segoe UI, Arial</FontFamily>
 

@@ -6,7 +6,7 @@
         xmlns:local="clr-namespace:DoubleShoter.Views"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         mc:Ignorable="d"
-        Title="OMERTA Cafe - تحديد وطباعة الفاتورة" 
+        Title="ROMA Cafe - تحديد وطباعة الفاتورة" 
         Icon="/maine logo.png"
         Height="730" Width="1040"
         MinHeight="580" MinWidth="860"
