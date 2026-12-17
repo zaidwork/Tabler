@@ -18,7 +18,7 @@ using DoubleShoter.ViewModels;
 
 namespace DoubleShoter.Services
 {
-    public class SupabaseSyncService
+    public partial class SupabaseSyncService
     {
         private static SupabaseSyncService? _instance;
         public static SupabaseSyncService Instance => _instance ??= new SupabaseSyncService();
@@ -64,13 +64,20 @@ namespace DoubleShoter.Services
             if (_isRunning) return;
             _isRunning = true;
             _cts = new CancellationTokenSource();
+            DatabaseHelper.LocalDomainMutated -= OnLocalDomainMutated;
+            DatabaseHelper.LocalDomainMutated += OnLocalDomainMutated;
             _ = Task.Run(() => BackgroundSyncLoop(_cts.Token));
         }
 
         public void Stop()
         {
             _isRunning = false;
+            DatabaseHelper.LocalDomainMutated -= OnLocalDomainMutated;
             try { _cts?.Cancel(); } catch { }
+            lock (_debounceLock)
+            {
+                try { _debouncePushCts?.Cancel(); } catch { }
+            }
         }
 
         public static string ComputeWaiterPinHash(string pin)
@@ -98,11 +105,14 @@ namespace DoubleShoter.Services
         {
             try
             {
-                // Initial delay on startup
-                await Task.Delay(2000, ct).ConfigureAwait(false);
+                // Short initial delay on startup so Login UI renders instantaneously
+                await Task.Delay(1200, ct).ConfigureAwait(false);
 
-                // Initial Menu & Tables Push
-                await PushMenuToCloudAsync().ConfigureAwait(false);
+                // Pull-first unified cloud sync BEFORE any push (protects shop data from fresh/empty PCs!)
+                if (IsConfigured())
+                {
+                    await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
+                }
 
                 while (!ct.IsCancellationRequested && _isRunning)
                 {
@@ -110,10 +120,11 @@ namespace DoubleShoter.Services
                     {
                         if (IsConfigured())
                         {
+                            bool okDomains = await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
                             bool okNotif = await PollNotificationsAsync(ct).ConfigureAwait(false);
                             bool okOrders = await PollActiveOrdersAsync(ct).ConfigureAwait(false);
                             bool okPrint = await PollPrintJobsAsync(ct).ConfigureAwait(false);
-                            IsConnected = okNotif && okOrders && okPrint;
+                            IsConnected = okDomains && okNotif && okOrders && okPrint;
                         }
                         else
                         {
@@ -218,23 +229,11 @@ namespace DoubleShoter.Services
                     modifiers = ParseModifiersList(p.ModifiersJson)
                 }).ToList();
 
-                // Publish staff allowed on Garson (Waiters + Admins, NEVER Cashiers, and NEVER plaintext PINs!)
-                var users = DatabaseHelper.GetUsers();
-                var waiterDtos = users
-                    .Where(u => !string.IsNullOrWhiteSpace(u.Pin) && IsAllowedOnGarson(u.Role))
-                    .Select(u => new
-                    {
-                        id = u.Id,
-                        name = u.Username,
-                        pinHash = ComputeWaiterPinHash(u.Pin),
-                        role = u.Role
-                    }).ToList();
-
+                // NEVER overwrite waiters_json during automatic menu sync so local per-PC Admin PINs never leak!
                 var menuPayload = new
                 {
                     categories_json = categoryDtos,
                     products_json = productDtos,
-                    waiters_json = waiterDtos,
                     updated_at = DateTime.UtcNow
                 };
 
@@ -785,10 +784,10 @@ namespace DoubleShoter.Services
                     }
                 }
 
-                // 2. Sync EXPLICIT Remote Cancellations ONLY (CRIT-02 fix!):
+                // 2. Sync EXPLICIT Remote Table Closures (Cancelled, Paid, or Merged on another POS / Garson!):
                 // NEVER wipe a local Occupied table just because cloud omerta_tables says Available (which happens when POS was offline!).
-                // Only free a local Occupied table when cloud explicitly recorded a newer Cancelled order for it!
-                using var reqCancelled = CreateRequest(HttpMethod.Get, "omerta_orders?status=eq.Cancelled&order=updated_at.desc&limit=30&select=table_number,updated_at");
+                // Only free a local Occupied table when cloud explicitly recorded a newer Cancelled/Paid/Merged order for it!
+                using var reqCancelled = CreateRequest(HttpMethod.Get, "omerta_orders?status=in.(Cancelled,Paid,Merged)&order=updated_at.desc&limit=50&select=table_number,updated_at,status");
                 using var resCancelled = await _http.SendAsync(reqCancelled, ct).ConfigureAwait(false);
                 if (resCancelled.IsSuccessStatusCode)
                 {
@@ -796,27 +795,29 @@ namespace DoubleShoter.Services
                     using var docCancelled = JsonDocument.Parse(jsonCancelled);
                     if (docCancelled.RootElement.ValueKind == JsonValueKind.Array)
                     {
-                        var latestCancelByTable = new Dictionary<int, DateTime>();
+                        var latestClosureByTable = new Dictionary<int, (DateTime UpdatedUtc, string Status)>();
                         foreach (var cElem in docCancelled.RootElement.EnumerateArray())
                         {
                             int tNum = cElem.TryGetProperty("table_number", out var tn) ? tn.GetInt32() : 0;
                             string upStr = cElem.TryGetProperty("updated_at", out var up) ? (up.GetString() ?? "") : "";
-                            if (tNum > 0 && !latestCancelByTable.ContainsKey(tNum) &&
-                                DateTime.TryParse(upStr, null, DateTimeStyles.AdjustToUniversal, out var cancelUtc))
+                            string st = cElem.TryGetProperty("status", out var stProp) ? (stProp.GetString() ?? "Cancelled") : "Cancelled";
+                            if (tNum > 0 && !latestClosureByTable.ContainsKey(tNum) &&
+                                DateTime.TryParse(upStr, null, DateTimeStyles.AdjustToUniversal, out var closeUtc))
                             {
-                                latestCancelByTable[tNum] = cancelUtc;
+                                latestClosureByTable[tNum] = (closeUtc, st);
                             }
                         }
 
                         bool freedAny = false;
+                        bool needsDomainRefresh = false;
                         foreach (var localTable in tables.Where(t => t.Status == "Occupied" && t.CurrentOrderId.HasValue))
                         {
                             int tNum = localTable.Number;
                             if (activeTableNumbers.Contains(tNum)) continue;
-                            if (!latestCancelByTable.TryGetValue(tNum, out var cancelUtc)) continue;
+                            if (!latestClosureByTable.TryGetValue(tNum, out var closure)) continue;
 
                             // Protect tables recently edited by local cashier
-                            if (_localCashierEditTimes.TryGetValue(tNum, out var lastEdit) && cancelUtc <= lastEdit.AddSeconds(2))
+                            if (_localCashierEditTimes.TryGetValue(tNum, out var lastEdit) && closure.UpdatedUtc <= lastEdit.AddSeconds(2))
                             {
                                 continue;
                             }
@@ -825,13 +826,26 @@ namespace DoubleShoter.Services
                             if (localOrder == null) continue;
                             DateTime localCreatedUtc = DateTime.SpecifyKind(localOrder.CreatedAt, DateTimeKind.Local).ToUniversalTime();
 
-                            // Only cancel locally if the cloud cancellation happened strictly AFTER the local order was opened!
-                            if (cancelUtc > localCreatedUtc.AddSeconds(5))
+                            // Only reconcile if cloud closure happened strictly AFTER the local order was opened!
+                            if (closure.UpdatedUtc > localCreatedUtc.AddSeconds(5))
                             {
                                 _syncedOrderFingerprints.TryRemove(tNum, out _);
-                                DatabaseHelper.CancelActiveOrderAndFreeTable(localTable.Id, localTable.CurrentOrderId);
-                                freedAny = true;
+                                if (string.Equals(closure.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    DatabaseHelper.CancelActiveOrderAndFreeTable(localTable.Id, localTable.CurrentOrderId);
+                                    freedAny = true;
+                                }
+                                else
+                                {
+                                    // Paid or Merged on another POS: pull canonical Paid/Merged order + table state via roma_sync_domains
+                                    needsDomainRefresh = true;
+                                }
                             }
+                        }
+
+                        if (needsDomainRefresh)
+                        {
+                            await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
                         }
 
                         if (freedAny)

@@ -353,6 +353,15 @@ namespace DoubleShoter.ViewModels
             _ = LoadDataAsync(reloadSettings: true);
         }
 
+        public async Task RefreshFromCloudAsync(IReadOnlyCollection<string> domains)
+        {
+            if (domains == null || domains.Count == 0) return;
+            if (domains.Contains("menu") || domains.Contains("tables") || domains.Contains("inventory"))
+            {
+                await LoadDataAsync(reloadSettings: false);
+            }
+        }
+
         public void Dispose()
         {
             try
@@ -1038,8 +1047,15 @@ namespace DoubleShoter.ViewModels
         [RelayCommand]
         private async Task SyncMenuToCloudNow()
         {
-            await Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
-            ToastManager.ShowSuccess("تمت مزامنة المنيو والأصناف مع تطبيق الجارسون بنجاح!", "مزامنة سحابية");
+            // Pull first so a fresh PC always downloads live cafe data before pushing any local changes
+            await Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
+            if (DatabaseHelper.HasLocalBusinessData() || DatabaseHelper.GetCloudDomainRevision("menu") > 0)
+            {
+                DatabaseHelper.MarkDomainDirty("menu", "tables", "inventory", "shifts", "orders", "expenses", "debts");
+                await Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
+                await Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+            }
+            ToastManager.ShowSuccess("تمت المزامنة الشاملة لكافة البيانات والمنيو مع السحابة والأجهزة الأخرى بنجاح (مع بقاء كلمات السر محلية لكل جهاز)!", "مزامنة سحابية شاملة");
         }
 
         [RelayCommand]
@@ -1443,8 +1459,12 @@ namespace DoubleShoter.ViewModels
 
                 DatabaseHelper.SaveUser(user);
                 
-                // Sync Waiters & PINs to Supabase Cloud
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                // Keep POS Admin/Cashier passwords strictly local per PC!
+                // Only sync Waiter-role PIN hashes to Garson phones (never syncing local Admin passwords across PCs).
+                if (DoubleShoter.Services.SupabaseSyncService.IsWaiterOnlyRole(user.Role))
+                {
+                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncWaitersToGarsonCloudAsync();
+                }
 
                 // Reload data
                 LoadData();
@@ -1494,8 +1514,11 @@ namespace DoubleShoter.ViewModels
             {
                 DatabaseHelper.DeleteUser(user.Id);
                 
-                // Sync Waiters & PINs to Supabase Cloud
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                // Keep POS Admin/Cashier passwords strictly local per PC; sync Waiter deletions to Garson phones only
+                if (DoubleShoter.Services.SupabaseSyncService.IsWaiterOnlyRole(user.Role))
+                {
+                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncWaitersToGarsonCloudAsync();
+                }
 
                 LoadData();
                 if (SelectedUser?.Id == user.Id)

@@ -783,4 +783,204 @@ namespace DoubleShoter.Tests
             Assert.DoesNotContain("Offline-Thermal-80", resolved);
         }
     }
+
+    [Collection("DatabaseSequential")]
+    public class UnifiedCloudSyncTests : IDisposable
+    {
+        private readonly string _dirPc1;
+        private readonly string _dirPc2;
+
+        public UnifiedCloudSyncTests()
+        {
+            _dirPc1 = Path.Combine(Path.GetTempPath(), "RomaSyncPc1_" + Guid.NewGuid().ToString("N"));
+            _dirPc2 = Path.Combine(Path.GetTempPath(), "RomaSyncPc2_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(_dirPc1);
+            Directory.CreateDirectory(_dirPc2);
+        }
+
+        public void Dispose()
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { if (Directory.Exists(_dirPc1)) Directory.Delete(_dirPc1, true); } catch { }
+            try { if (Directory.Exists(_dirPc2)) Directory.Delete(_dirPc2, true); } catch { }
+        }
+
+        private static void SwitchToDir(string dir)
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            DoubleShoter.Helpers.AppPaths.ConfigurePaths(dir);
+            DoubleShoter.Helpers.AppPaths.EnsureDirectoriesCreated();
+        }
+
+        [Fact]
+        public void ExportAndApplyCloudDomains_SyncsAllBusinessDataBetweenTwoPcs_WithoutTouchingLocalUserPins()
+        {
+            // 1. Setup PC #1 (Cafe Cashier) with Admin PIN "1234" and real transactions
+            SwitchToDir(_dirPc1);
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+
+            var pc1Admin = DoubleShoter.DataAccess.DatabaseHelper.GetUsers().First(u => u.Role == "Admin");
+            pc1Admin.Pin = "1234";
+            DoubleShoter.DataAccess.DatabaseHelper.SaveUser(pc1Admin);
+
+            // Add custom product, open shift, pay order, add expense, add debtor + debt + payment, add inventory
+            var firstCat = DoubleShoter.DataAccess.DatabaseHelper.GetCategories().First();
+            DoubleShoter.DataAccess.DatabaseHelper.SaveProduct(new DoubleShoter.Models.Product
+            {
+                NameAr = "قهوة مزامنة سحابية خاصة",
+                CategoryId = firstCat.Id,
+                Price = 22.0,
+                Unit = "Pieces",
+                ModifiersJson = "[]",
+                RecipeJson = "{}"
+            });
+
+            DoubleShoter.DataAccess.DatabaseHelper.OpenShift(pc1Admin.Id, 200.0);
+            var shift = DoubleShoter.DataAccess.DatabaseHelper.GetActiveShift()!;
+            var table = DoubleShoter.DataAccess.DatabaseHelper.GetTables().First(t => t.Number == 4);
+            var order = DoubleShoter.DataAccess.DatabaseHelper.OpenTable(table.Id, pc1Admin.Id);
+            DoubleShoter.DataAccess.DatabaseHelper.UpdateActiveOrderItems(order.Id, new System.Collections.Generic.List<DoubleShoter.Models.OrderItem>
+            {
+                new DoubleShoter.Models.OrderItem { ProductId = 1, NameAr = "قهوة مزامنة سحابية خاصة", Price = 22.0, Quantity = 2 }
+            }, 44.0, 0, "طلب اختبار");
+            DoubleShoter.DataAccess.DatabaseHelper.CloseTableAndPay(table.Id, order.Id, "Cash", pc1Admin.Id);
+            DoubleShoter.DataAccess.DatabaseHelper.AddExpense(shift.Id, 15.0, "مصاريف حليب اختبار", null, 0);
+
+            int debtorId = DoubleShoter.DataAccess.DatabaseHelper.AddDebtor("زبون سحابي", "0599000111");
+            var debtOrder = DoubleShoter.DataAccess.DatabaseHelper.OpenTakeawayOrder(pc1Admin.Id, "دين اختبار");
+            DoubleShoter.DataAccess.DatabaseHelper.UpdateActiveOrderItems(debtOrder.Id, new System.Collections.Generic.List<DoubleShoter.Models.OrderItem>
+            {
+                new DoubleShoter.Models.OrderItem { ProductId = 1, NameAr = "لاتيه", Price = 12.0, Quantity = 1 }
+            }, 12.0, 0, "");
+            DoubleShoter.DataAccess.DatabaseHelper.CloseTableAndPay(0, debtOrder.Id, "Debt", pc1Admin.Id, debtorId, "دين تجربة");
+            DoubleShoter.DataAccess.DatabaseHelper.RecordDebtPayment(debtorId, null, 5.0, "Cash", "دفعة أولى", shift.Id);
+
+            // Export all 8 domains from PC #1
+            var exported = new System.Collections.Generic.Dictionary<string, string>();
+            foreach (var domain in DoubleShoter.DataAccess.DatabaseHelper.SyncDomainNames)
+            {
+                exported[domain] = DoubleShoter.DataAccess.DatabaseHelper.ExportCloudDomainJson(domain);
+            }
+
+            // 2. Setup PC #2 (Owner Laptop) with DIFFERENT Admin PIN "9876"
+            SwitchToDir(_dirPc2);
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+            var pc2Admin = DoubleShoter.DataAccess.DatabaseHelper.GetUsers().First(u => u.Role == "Admin");
+            pc2Admin.Pin = "9876";
+            DoubleShoter.DataAccess.DatabaseHelper.SaveUser(pc2Admin);
+
+            // Apply all 8 domains from PC #1 onto PC #2
+            foreach (var domain in DoubleShoter.DataAccess.DatabaseHelper.SyncDomainNames)
+            {
+                bool applied = DoubleShoter.DataAccess.DatabaseHelper.ApplyCloudDomainJson(domain, exported[domain], cloudRevision: 1);
+                Assert.True(applied, $"Expected domain '{domain}' to apply cleanly");
+            }
+
+            // 3. Assert ALL business data matches PC #1 on PC #2
+            Assert.Contains(DoubleShoter.DataAccess.DatabaseHelper.GetProducts(true), p => p.NameAr == "قهوة مزامنة سحابية خاصة" && Math.Abs(p.Price - 22.0) < 0.01);
+            var pc2Shift = DoubleShoter.DataAccess.DatabaseHelper.GetActiveShift();
+            Assert.NotNull(pc2Shift);
+            Assert.Equal(200.0, pc2Shift!.StartingCash, 2);
+            Assert.Contains(DoubleShoter.DataAccess.DatabaseHelper.GetCompletedOrders(DateTime.Today.AddDays(-1), DateTime.Today.AddDays(1)), o => o.Status == "Completed" && Math.Abs(o.Total - 44.0) < 0.01);
+            Assert.Contains(DoubleShoter.DataAccess.DatabaseHelper.GetExpensesByShift(pc2Shift.Id), e => e.Description == "مصاريف حليب اختبار" && Math.Abs(e.Amount - 15.0) < 0.01);
+            var pc2Debtor = DoubleShoter.DataAccess.DatabaseHelper.GetDebtors().FirstOrDefault(d => d.Name == "زبون سحابي");
+            Assert.NotNull(pc2Debtor);
+            double remainingDebt = DoubleShoter.DataAccess.DatabaseHelper.GetDebtsByDebtor(pc2Debtor!.Id).Sum(d => d.RemainingAmount);
+            Assert.Equal(7.0, remainingDebt, 2);
+
+            // 4. CRITICAL: PC #2's local Admin PIN MUST remain "9876" (NEVER overwritten by PC #1's "1234"!)
+            var pc2AdminAfter = DoubleShoter.DataAccess.DatabaseHelper.GetUsers().First(u => u.Role == "Admin");
+            Assert.Equal("9876", pc2AdminAfter.Pin);
+            Assert.NotNull(DoubleShoter.DataAccess.DatabaseHelper.Authenticate("9876"));
+            Assert.Null(DoubleShoter.DataAccess.DatabaseHelper.Authenticate("1234"));
+        }
+
+        [Fact]
+        public void ExportAndApplyCloudDomain_RejectsUsersDomainFailClosed()
+        {
+            SwitchToDir(_dirPc1);
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+
+            Assert.Throws<ArgumentException>(() => DoubleShoter.DataAccess.DatabaseHelper.ExportCloudDomainJson("users"));
+            Assert.False(DoubleShoter.DataAccess.DatabaseHelper.ApplyCloudDomainJson("users", "{}", 1));
+        }
+
+        [Fact]
+        public void DetermineSyncAction_ProtectsCloudFromFreshEmptyPc_AndHandlesOfflineConflicts()
+        {
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.Pull,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 0, isLocalDirty: false, hasLocalBusinessData: false, cloudRev: 5, cloudDeviceId: "pc-shop", myDeviceId: "pc-home"));
+
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.NoOp,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 0, isLocalDirty: false, hasLocalBusinessData: false, cloudRev: 0, cloudDeviceId: "", myDeviceId: "pc-home"));
+
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.BootstrapPush,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 0, isLocalDirty: false, hasLocalBusinessData: true, cloudRev: 0, cloudDeviceId: "", myDeviceId: "pc-shop"));
+
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.Push,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 5, isLocalDirty: true, hasLocalBusinessData: true, cloudRev: 5, cloudDeviceId: "pc-shop", myDeviceId: "pc-home"));
+
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.MergeAndPush,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 5, isLocalDirty: true, hasLocalBusinessData: true, cloudRev: 6, cloudDeviceId: "pc-shop", myDeviceId: "pc-home"));
+
+            Assert.Equal(DoubleShoter.Services.CloudSyncAction.NoOp,
+                DoubleShoter.Services.SupabaseSyncService.DetermineSyncAction(localRev: 6, isLocalDirty: false, hasLocalBusinessData: true, cloudRev: 6, cloudDeviceId: "pc-home", myDeviceId: "pc-home"));
+        }
+
+        [Fact]
+        public void MergeCloudOrdersOnConflict_PreservesSalesFromBothOfflineDevices()
+        {
+            SwitchToDir(_dirPc1);
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+            var admin1 = DoubleShoter.DataAccess.DatabaseHelper.GetUsers().First(u => u.Role == "Admin");
+            var ord1 = DoubleShoter.DataAccess.DatabaseHelper.OpenTakeawayOrder(admin1.Id, "بيع جهاز 1");
+            DoubleShoter.DataAccess.DatabaseHelper.UpdateActiveOrderItems(ord1.Id, new System.Collections.Generic.List<DoubleShoter.Models.OrderItem>
+            {
+                new DoubleShoter.Models.OrderItem { ProductId = 1, NameAr = "إسبريسو", Price = 10.0, Quantity = 1 }
+            }, 10.0, 0, "بيع جهاز 1");
+            DoubleShoter.DataAccess.DatabaseHelper.CloseTableAndPay(0, ord1.Id, "Cash", admin1.Id);
+            string pc1OrdersJson = DoubleShoter.DataAccess.DatabaseHelper.ExportCloudDomainJson("orders");
+
+            SwitchToDir(_dirPc2);
+            DoubleShoter.DataAccess.DatabaseHelper.InitializeDatabase();
+            var admin2 = DoubleShoter.DataAccess.DatabaseHelper.GetUsers().First(u => u.Role == "Admin");
+            var ord2 = DoubleShoter.DataAccess.DatabaseHelper.OpenTakeawayOrder(admin2.Id, "بيع جهاز 2");
+            DoubleShoter.DataAccess.DatabaseHelper.UpdateActiveOrderItems(ord2.Id, new System.Collections.Generic.List<DoubleShoter.Models.OrderItem>
+            {
+                new DoubleShoter.Models.OrderItem { ProductId = 2, NameAr = "موهيتو", Price = 12.0, Quantity = 1 }
+            }, 12.0, 0, "بيع جهاز 2");
+            DoubleShoter.DataAccess.DatabaseHelper.CloseTableAndPay(0, ord2.Id, "Cash", admin2.Id);
+
+            // Merge PC #1's cloud orders into PC #2's offline orders without losing either sale
+            bool merged = DoubleShoter.DataAccess.DatabaseHelper.MergeCloudDomainJson("orders", pc1OrdersJson, cloudRevision: 2);
+            Assert.True(merged);
+
+            var allOrders = DoubleShoter.DataAccess.DatabaseHelper.GetCompletedOrders(DateTime.Today.AddDays(-1), DateTime.Today.AddDays(1));
+            Assert.Contains(allOrders, o => o.Notes == "بيع جهاز 1" && Math.Abs(o.Total - 10.0) < 0.01);
+            Assert.Contains(allOrders, o => o.Notes == "بيع جهاز 2" && Math.Abs(o.Total - 12.0) < 0.01);
+        }
+
+        [Fact]
+        public void MergeGarsonWaiters_SyncsOnlyWaitersAndNeverOverwritesExistingCloudAdminPin()
+        {
+            string existingCloudWaiters = @"[
+                { ""id"": 1, ""name"": ""حسين (مدير)"", ""pinHash"": ""shop_admin_hash_1234"", ""role"": ""Admin"" },
+                { ""id"": 2, ""name"": ""قديم"", ""pinHash"": ""old_waiter_hash"", ""role"": ""Waiter"" }
+            ]";
+
+            var localUsersOnPc2 = new System.Collections.Generic.List<DoubleShoter.Models.User>
+            {
+                new DoubleShoter.Models.User { Id = 1, Username = "حسين (مدير)", Pin = "9876", Role = "Admin" },
+                new DoubleShoter.Models.User { Id = 3, Username = "علي (جارسون)", Pin = "4455", Role = "Waiter" },
+                new DoubleShoter.Models.User { Id = 4, Username = "كاشير", Pin = "2222", Role = "Cashier" }
+            };
+
+            string mergedJson = DoubleShoter.Services.SupabaseSyncService.BuildMergedGarsonWaitersJson(existingCloudWaiters, localUsersOnPc2);
+
+            Assert.Contains("shop_admin_hash_1234", mergedJson);
+            Assert.DoesNotContain(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("9876"), mergedJson);
+            Assert.Contains(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("4455"), mergedJson);
+            Assert.DoesNotContain(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("2222"), mergedJson);
+        }
+    }
 }

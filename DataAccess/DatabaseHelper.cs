@@ -9,7 +9,7 @@ using DoubleShoter.Helpers;
 
 namespace DoubleShoter.DataAccess
 {
-    public class DatabaseHelper
+    public partial class DatabaseHelper
     {
         private static string DbPath => DoubleShoter.Helpers.AppPaths.DbPath;
         private static string ConnectionString => $"Data Source={DbPath};Foreign Keys=True;Default Timeout=5";
@@ -1334,6 +1334,7 @@ namespace DoubleShoter.DataAccess
                         }
 
                         transaction.Commit();
+                        MarkDomainDirty("menu");
                     }
                     catch
                     {
@@ -1571,6 +1572,7 @@ namespace DoubleShoter.DataAccess
 
 
                         transaction.Commit();
+                        MarkDomainDirty("menu");
                     }
                     catch
                     {
@@ -1629,6 +1631,7 @@ namespace DoubleShoter.DataAccess
                     cmd.ExecuteNonQuery();
                 }
             }
+            MarkDomainDirty("inventory");
         }
 
         public static void AddInventoryStock(int ingredientId, double quantity)
@@ -1643,6 +1646,7 @@ namespace DoubleShoter.DataAccess
                     cmd.ExecuteNonQuery();
                 }
             }
+            MarkDomainDirty("inventory");
         }
         #endregion
 
@@ -1705,6 +1709,7 @@ namespace DoubleShoter.DataAccess
 
 
                         transaction.Commit();
+                        MarkDomainDirty("tables");
                     }
                     catch
                     {
@@ -1738,6 +1743,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables");
             }
             catch
             {
@@ -1799,6 +1805,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables", "orders");
 
                 return new Order
                 {
@@ -1845,6 +1852,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("orders");
             }
             catch
             {
@@ -1961,6 +1969,10 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase))
+                    MarkDomainDirty("tables", "orders", "inventory", "debts");
+                else
+                    MarkDomainDirty("tables", "orders", "inventory");
             }
             catch
             {
@@ -1994,6 +2006,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables", "orders");
             }
             catch
             {
@@ -2060,6 +2073,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables", "orders", "audit_logs");
             }
             catch
             {
@@ -2183,6 +2197,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables", "orders", "audit_logs");
 
                 return new Order
                 {
@@ -2219,6 +2234,7 @@ namespace DoubleShoter.DataAccess
                     cmd.Parameters.AddWithValue("@createdAt", createdAtStr);
                     cmd.Parameters.AddWithValue("@notes", (object?)notes ?? "طلب سفري");
                     long orderId = (long)(cmd.ExecuteScalar() ?? 0L);
+                    MarkDomainDirty("orders");
 
                     return new Order
                     {
@@ -2280,6 +2296,7 @@ namespace DoubleShoter.DataAccess
                     cmd.ExecuteNonQuery();
                 }
             }
+            MarkDomainDirty("orders");
         }
         #endregion
 
@@ -2374,6 +2391,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("shifts");
             }
             catch
             {
@@ -2445,6 +2463,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("shifts");
             }
             catch
             {
@@ -2497,6 +2516,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("shifts", "expenses", "orders", "debts");
             }
             catch
             {
@@ -2799,6 +2819,10 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                if (inventoryItemId.HasValue && quantity > 0)
+                    MarkDomainDirty("expenses", "inventory");
+                else
+                    MarkDomainDirty("expenses");
             }
             catch
             {
@@ -2946,6 +2970,7 @@ namespace DoubleShoter.DataAccess
 
 
                         transaction.Commit();
+                        MarkDomainDirty("expenses", "inventory");
                     }
                     catch
                     {
@@ -3025,6 +3050,7 @@ namespace DoubleShoter.DataAccess
 
 
                         transaction.Commit();
+                        MarkDomainDirty("expenses", "inventory");
                     }
                     catch
                     {
@@ -3215,6 +3241,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("tables", "orders", "inventory");
                 return (int)newOrderId;
             }
             catch
@@ -3612,7 +3639,9 @@ namespace DoubleShoter.DataAccess
                     cmd.Parameters.AddWithValue("@name", name);
                     cmd.Parameters.AddWithValue("@phone", (object?)phone ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("@createdAt", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture));
-                    return Convert.ToInt32(cmd.ExecuteScalar());
+                    int newDebtorId = Convert.ToInt32(cmd.ExecuteScalar());
+                    MarkDomainDirty("debts");
+                    return newDebtorId;
                 }
             }
         }
@@ -3660,6 +3689,7 @@ namespace DoubleShoter.DataAccess
                         }
 
                         transaction.Commit();
+                        MarkDomainDirty("debts");
                     }
                     catch
                     {
@@ -3868,6 +3898,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("debts");
             }
             catch
             {
@@ -3984,6 +4015,7 @@ namespace DoubleShoter.DataAccess
                 }
 
                 transaction.Commit();
+                MarkDomainDirty("debts");
             }
             catch
             {
@@ -4011,6 +4043,7 @@ namespace DoubleShoter.DataAccess
                         cmd.ExecuteNonQuery();
                     }
                 }
+                MarkDomainDirty("audit_logs");
             }
             catch (Exception ex)
             {

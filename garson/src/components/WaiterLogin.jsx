@@ -158,7 +158,7 @@ export default function WaiterLogin({ onSelectWaiter, waiters = [] }) {
             </div>
           </div>
           <span className="absolute -bottom-1 -right-1 px-2 py-0.5 rounded-full bg-[#D4A373] text-[#120A04] text-[9px] font-black shadow-md uppercase tracking-wider">
-            v3.2
+            v3.3
           </span>
         </div>
 

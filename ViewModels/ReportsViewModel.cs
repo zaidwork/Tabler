@@ -55,6 +55,8 @@ namespace DoubleShoter.ViewModels
             _ = RefreshReport();
         }
 
+        public System.Threading.Tasks.Task RefreshFromCloudAsync() => RefreshReport();
+
         [RelayCommand]
         private async System.Threading.Tasks.Task RefreshReport()
         {

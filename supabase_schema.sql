@@ -321,6 +321,93 @@ CREATE POLICY "roma_audit_logs_insert" ON public.omerta_audit_logs FOR INSERT TO
 -- omerta_pin_attempts: NO anon/authenticated policies (accessible exclusively inside SECURITY DEFINER RPC)
 
 -- ==============================================================================
+-- 6B. UNIFIED MULTI-PC POS CLOUD SYNC DOMAINS (Strictly excludes users & PINs!)
+-- ==============================================================================
+CREATE TABLE IF NOT EXISTS public.roma_sync_domains (
+    domain TEXT PRIMARY KEY,
+    revision BIGINT NOT NULL DEFAULT 0,
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_by_device TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_roma_sync_domain_name CHECK (
+        domain IN ('menu', 'tables', 'inventory', 'shifts', 'orders', 'expenses', 'debts', 'audit_logs')
+    ),
+    CONSTRAINT chk_roma_sync_revision_nonneg CHECK (revision >= 0)
+);
+
+CREATE INDEX IF NOT EXISTS idx_roma_sync_domains_updated_at ON public.roma_sync_domains(updated_at DESC);
+
+-- Atomic optimistic-concurrency RPC: prevents silent multi-PC overwrites and enforces domain allowlist
+CREATE OR REPLACE FUNCTION public.push_pos_domain(
+    p_domain TEXT,
+    p_expected_rev BIGINT,
+    p_device_id TEXT,
+    p_payload JSONB
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_current_rev BIGINT;
+    v_new_rev BIGINT;
+    v_clean_device TEXT;
+BEGIN
+    IF p_domain NOT IN ('menu', 'tables', 'inventory', 'shifts', 'orders', 'expenses', 'debts', 'audit_logs') THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'FORBIDDEN_DOMAIN');
+    END IF;
+
+    IF p_expected_rev IS NULL OR p_expected_rev < 0 OR p_payload IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_ARGUMENTS');
+    END IF;
+
+    v_clean_device := LEFT(TRIM(COALESCE(p_device_id, '')), 64);
+
+    INSERT INTO public.roma_sync_domains (domain, revision, payload, updated_by_device, updated_at)
+    VALUES (p_domain, 0, '{}'::jsonb, '', NOW())
+    ON CONFLICT (domain) DO NOTHING;
+
+    SELECT revision INTO v_current_rev
+    FROM public.roma_sync_domains
+    WHERE domain = p_domain
+    FOR UPDATE;
+
+    IF v_current_rev <> p_expected_rev THEN
+        RETURN jsonb_build_object(
+            'ok', false,
+            'conflict', true,
+            'current_revision', v_current_rev
+        );
+    END IF;
+
+    v_new_rev := v_current_rev + 1;
+
+    UPDATE public.roma_sync_domains
+    SET revision = v_new_rev,
+        payload = p_payload,
+        updated_by_device = v_clean_device,
+        updated_at = NOW()
+    WHERE domain = p_domain;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'conflict', false,
+        'revision', v_new_rev
+    );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) TO anon, authenticated;
+
+ALTER TABLE public.roma_sync_domains ENABLE ROW LEVEL SECURITY;
+
+-- Read-only SELECT for POS clients; all mutations must pass through push_pos_domain RPC
+DROP POLICY IF EXISTS "roma_sync_domains_select" ON public.roma_sync_domains;
+CREATE POLICY "roma_sync_domains_select" ON public.roma_sync_domains FOR SELECT TO anon, authenticated USING (true);
+
+-- ==============================================================================
 -- 7. REALTIME PUBLICATION
 -- ==============================================================================
 DO $$
@@ -330,6 +417,7 @@ BEGIN
     BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_menu; EXCEPTION WHEN duplicate_object THEN NULL; END;
     BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_print_jobs; EXCEPTION WHEN duplicate_object THEN NULL; END;
     BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_notifications; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_sync_domains; EXCEPTION WHEN duplicate_object THEN NULL; END;
 END $$;
 
 -- ==============================================================================
@@ -342,3 +430,18 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO public.omerta_tables (id, number, status)
 SELECT g, g, 'Available' FROM generate_series(1, 31) AS g
 ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO public.roma_sync_domains (domain, revision, payload, updated_by_device)
+VALUES
+    ('menu', 0, '{}'::jsonb, ''),
+    ('tables', 0, '{}'::jsonb, ''),
+    ('inventory', 0, '{}'::jsonb, ''),
+    ('shifts', 0, '{}'::jsonb, ''),
+    ('orders', 0, '{}'::jsonb, ''),
+    ('expenses', 0, '{}'::jsonb, ''),
+    ('debts', 0, '{}'::jsonb, ''),
+    ('audit_logs', 0, '{}'::jsonb, '')
+ON CONFLICT (domain) DO NOTHING;
+
+-- Reload PostgREST schema cache immediately so new tables & RPCs are live right away
+NOTIFY pgrst, 'reload schema';

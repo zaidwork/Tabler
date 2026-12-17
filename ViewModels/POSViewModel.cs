@@ -380,6 +380,44 @@ namespace DoubleShoter.ViewModels
         public static DateTime LastLocalCashierInteraction { get; set; } = DateTime.MinValue;
         public static System.Collections.Concurrent.ConcurrentDictionary<int, DateTime> LastLocalCashierInteractionByTable { get; } = new();
 
+        public async System.Threading.Tasks.Task OnCloudDomainsUpdatedAsync(System.Collections.Generic.IReadOnlyCollection<string> domains)
+        {
+            if (_disposed || domains == null || domains.Count == 0) return;
+
+            try
+            {
+                if (domains.Contains("menu"))
+                {
+                    var categories = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetCategories());
+                    var products = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetProducts(false));
+                    int? prevCatId = SelectedCategory?.Id;
+                    Categories = new ObservableCollection<Category>(categories);
+                    AllProducts = new ObservableCollection<Product>(products);
+                    var nextCat = (prevCatId.HasValue ? Categories.FirstOrDefault(c => c.Id == prevCatId.Value) : null) ?? Categories.FirstOrDefault();
+                    if (nextCat != null) SelectCategory(nextCat);
+                }
+
+                if (domains.Contains("tables") || domains.Contains("orders"))
+                {
+                    await OnRemoteTableOrderReceivedAsync(0, "مزامنة سحابية", 0);
+                    var takeawayOrders = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetActiveTakeawayOrders());
+                    ActiveTakeawayOrders = new ObservableCollection<Order>(takeawayOrders);
+                    _ = LoadHistoryOrders();
+                }
+
+                if (domains.Contains("debts"))
+                {
+                    var debtors = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetDebtors());
+                    Debtors = new ObservableCollection<Debtor>(debtors);
+                    FilterDebtors();
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"POSViewModel.OnCloudDomainsUpdatedAsync error: {ex.Message}");
+            }
+        }
+
         public async System.Threading.Tasks.Task OnRemoteTableOrderReceivedAsync(int tableNumber, string waiterName, double totalAmount)
         {
             if (_disposed) return;

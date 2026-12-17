@@ -278,18 +278,19 @@ namespace DoubleShoter.ViewModels
             // Start at Login screen
             NavigateToLogin();
 
-            // Proactively sync latest menu, 14 categories, and staff PINs to Supabase on launch
+            // Pull-first unified cloud sync on launch (NEVER blindly overwrites cloud with fresh PC defaults!)
             _ = Task.Run(async () =>
             {
-                await Task.Delay(1500);
-                await DoubleShoter.Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                await Task.Delay(1200);
+                await DoubleShoter.Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
             });
 
-            // Subscribe to live cloud sync status & waiter notifications
+            // Subscribe to live cloud sync status, unified domain updates & waiter notifications
             _isCloudConnected = DoubleShoter.Services.SupabaseSyncService.Instance.IsConnected;
-            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً (الأجهزة + الجارسون)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged += OnCloudConnectionChanged;
             DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification += OnWaiterNotificationReceived;
+            DoubleShoter.Services.SupabaseSyncService.Instance.CloudDomainsUpdated += OnCloudDomainsUpdated;
         }
 
         private void OnCloudConnectionChanged(bool connected)
@@ -297,8 +298,37 @@ namespace DoubleShoter.ViewModels
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 IsCloudConnected = connected;
-                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً (الأجهزة + الجارسون)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             });
+        }
+
+        private void OnCloudDomainsUpdated(System.Collections.Generic.IReadOnlyCollection<string> domains)
+        {
+            if (domains == null || domains.Count == 0) return;
+            try
+            {
+                if (domains.Contains("shifts"))
+                {
+                    ActiveShift = DatabaseHelper.GetActiveShift();
+                }
+
+                if (CurrentViewModel is POSViewModel posVm)
+                {
+                    _ = posVm.OnCloudDomainsUpdatedAsync(domains);
+                }
+                else if (CurrentViewModel is ReportsViewModel reportsVm)
+                {
+                    _ = reportsVm.RefreshFromCloudAsync();
+                }
+                else if (CurrentViewModel is AdminViewModel adminVm)
+                {
+                    _ = adminVm.RefreshFromCloudAsync(domains);
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"OnCloudDomainsUpdated error: {ex.Message}");
+            }
         }
 
         private void OnWaiterNotificationReceived(string waiterName, int tableNumber, string message)
@@ -320,6 +350,7 @@ namespace DoubleShoter.ViewModels
                 }
                 DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged -= OnCloudConnectionChanged;
                 DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification -= OnWaiterNotificationReceived;
+                DoubleShoter.Services.SupabaseSyncService.Instance.CloudDomainsUpdated -= OnCloudDomainsUpdated;
                 if (CurrentViewModel is IDisposable disposable)
                 {
                     disposable.Dispose();
