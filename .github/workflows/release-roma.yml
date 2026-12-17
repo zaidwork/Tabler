@@ -40,7 +40,8 @@ jobs:
             $notes = "${{ inputs.release_notes }}"
           } else {
             $ver = "${{ github.ref_name }}".Trim().TrimStart('v', 'V')
-            $notes = (git tag -l --format='%(contents)' "${{ github.ref_name }}" | Out-String).Trim()
+            git fetch origin "refs/tags/${{ github.ref_name }}:refs/tags/${{ github.ref_name }}" --force *> $null
+            $notes = (git for-each-ref --format='%(contents)' "refs/tags/${{ github.ref_name }}" | Out-String).Trim()
             if ([string]::IsNullOrWhiteSpace($notes)) {
               $notes = "تحديث رسمي لنظام ROMA Cafe POS (v$ver) يشمل تحسينات الأداء والأمان والمزايا الجديدة."
             }
