@@ -1,7 +1,7 @@
 {
-  "name": "ROMA Cafe - نظام الجارسون v3.1",
-  "short_name": "ROMA Garson v3.1",
-  "description": "تطبيق طلبات الطاولات المتزامن مع الكاشير - روما كافيه v3.1",
+  "name": "ROMA Cafe - نظام الجارسون v3.2",
+  "short_name": "ROMA Garson v3.2",
+  "description": "تطبيق طلبات الطاولات المتزامن مع الكاشير - روما كافيه v3.2",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

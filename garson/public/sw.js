@@ -1,5 +1,5 @@
-// ROMA Cafe Garson PWA Service Worker v3.1 (Hardened, Lightweight & Clean)
-const CACHE_NAME = 'roma-garson-v3.1';
+// ROMA Cafe Garson PWA Service Worker v3.2 (Hardened, Lightweight & Clean)
+const CACHE_NAME = 'roma-garson-v3.2';
 const ASSETS_TO_CACHE = [
   '/',
   '/index.html',

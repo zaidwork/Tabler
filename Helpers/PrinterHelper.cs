@@ -111,6 +111,221 @@ namespace DoubleShoter.Helpers
             return printerSet.OrderBy(p => p).ToList();
         }
 
+        private static readonly string[] VirtualPrinterKeywords =
+        {
+            "Microsoft Print to PDF",
+            "Microsoft XPS Document Writer",
+            "OneNote",
+            "Adobe PDF",
+            "Foxit",
+            "CutePDF",
+            "PDFCreator",
+            "Nitro PDF",
+            "Bullzip PDF",
+            "doPDF",
+            "PrimoPDF",
+            "PDF24",
+            "WPS PDF",
+            "AnyDesk Printer",
+            "TeamViewer",
+            "Snagit",
+            "WebEx Document Loader"
+        };
+
+        /// <summary>
+        /// Returns true if the Windows printer is a virtual/document printer (PDF, XPS, Fax, OneNote, etc.)
+        /// that would pop up a Save File dialog instead of printing to a physical receipt printer.
+        /// </summary>
+        public static bool IsVirtualPrinter(string? printerName)
+        {
+            if (string.IsNullOrWhiteSpace(printerName)) return true;
+            string name = printerName.Trim();
+
+            if (name.Equals("Fax", StringComparison.OrdinalIgnoreCase) ||
+                name.Contains("Microsoft Fax", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(" Fax", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            foreach (var keyword in VirtualPrinterKeywords)
+            {
+                if (name.Contains(keyword, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Pure resolver returning all physically connected printers (configured POS printers first,
+        /// followed by every other installed physical printer), deduplicated and excluding virtual or offline printers.
+        /// </summary>
+        public static List<string> ResolveConnectedPhysicalPrinters(
+            IEnumerable<string?> configuredPrinters,
+            IEnumerable<string?> installedPrinters,
+            IEnumerable<string?>? offlinePrinters = null)
+        {
+            var installedList = (installedPrinters ?? Array.Empty<string?>())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => p!.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var installedSet = new HashSet<string>(installedList, StringComparer.OrdinalIgnoreCase);
+            var offlineSet = new HashSet<string>(
+                (offlinePrinters ?? Array.Empty<string?>())
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(p => p!.Trim()),
+                StringComparer.OrdinalIgnoreCase);
+
+            var resolved = new List<string>();
+            var added = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            // 1. Prioritise configured POS printers (Cashier, Kitchen, Bar) if installed & online
+            foreach (var raw in configuredPrinters ?? Array.Empty<string?>())
+            {
+                if (string.IsNullOrWhiteSpace(raw)) continue;
+                string name = raw.Trim();
+                if (IsVirtualPrinter(name)) continue;
+                if (installedSet.Count > 0 && !installedSet.Contains(name)) continue;
+                if (offlineSet.Contains(name)) continue;
+
+                if (added.Add(name))
+                {
+                    resolved.Add(name);
+                }
+            }
+
+            // 2. Include every other physically installed & online Windows printer
+            foreach (var name in installedList)
+            {
+                if (IsVirtualPrinter(name)) continue;
+                if (offlineSet.Contains(name)) continue;
+
+                if (added.Add(name))
+                {
+                    resolved.Add(name);
+                }
+            }
+
+            return resolved;
+        }
+
+        /// <summary>
+        /// Queries Windows for all currently connected/online physical printers (configured + plugged-in).
+        /// </summary>
+        public static List<string> GetConnectedPhysicalPrinters()
+        {
+            var installed = GetInstalledPrinters();
+            var offline = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                using var printServer = new System.Printing.LocalPrintServer();
+                using var queues = printServer.GetPrintQueues(new[]
+                {
+                    System.Printing.EnumeratedPrintQueueTypes.Local,
+                    System.Printing.EnumeratedPrintQueueTypes.Connections,
+                    System.Printing.EnumeratedPrintQueueTypes.Shared
+                });
+                foreach (var queue in queues)
+                {
+                    using (queue)
+                    {
+                        try
+                        {
+                            bool isOffline = queue.IsOffline ||
+                                             (queue.QueueStatus & System.Printing.PrintQueueStatus.Offline) != 0;
+                            if (isOffline)
+                            {
+                                if (!string.IsNullOrWhiteSpace(queue.FullName)) offline.Add(queue.FullName.Trim());
+                                if (!string.IsNullOrWhiteSpace(queue.Name)) offline.Add(queue.Name.Trim());
+                            }
+                        }
+                        catch { }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error checking printer offline status: {ex.Message}");
+            }
+
+            var configured = new[]
+            {
+                SettingsHelper.Current.PrinterName,
+                SettingsHelper.Current.KitchenPrinterName,
+                SettingsHelper.Current.BarPrinterName
+            };
+
+            return ResolveConnectedPhysicalPrinters(configured, installed, offline);
+        }
+
+        public sealed record MultiPrintResult(
+            int SucceededCount,
+            int TotalAttempted,
+            IReadOnlyList<string> SucceededPrinters,
+            IReadOnlyList<string> FailedPrinters);
+
+        /// <summary>
+        /// Prints a receipt immediately to ALL connected physical printers without displaying any preview dialog.
+        /// </summary>
+        public static MultiPrintResult PrintReceiptToAllConnectedPrinters(
+            int tableNumber,
+            int orderId,
+            string cashierOrWaiterName,
+            IEnumerable<POSOrderItem> items,
+            double total,
+            double discount = 0,
+            string orderNotes = "",
+            string headerBadge = "",
+            bool openCashDrawer = false)
+        {
+            var targets = GetConnectedPhysicalPrinters();
+            if (targets.Count == 0)
+            {
+                return new MultiPrintResult(0, 0, Array.Empty<string>(), Array.Empty<string>());
+            }
+
+            var succeeded = new List<string>();
+            var failed = new List<string>();
+
+            try
+            {
+                var visual = BuildReceiptVisual(tableNumber, orderId, cashierOrWaiterName, items, total, discount, orderNotes, headerBadge);
+                foreach (var printer in targets)
+                {
+                    try
+                    {
+                        bool ok = SettingsHelper.Current.UseDirectPrinting
+                            ? PrintDirectEscPos(visual, printer, openCashDrawer)
+                            : PrintViaWpfQueue(visual, printer, $"ROMA Cafe Table {tableNumber} Order #{orderId}");
+
+                        if (ok) succeeded.Add(printer);
+                        else failed.Add(printer);
+                    }
+                    catch (Exception ex)
+                    {
+                        failed.Add(printer);
+                        System.Diagnostics.Debug.WriteLine($"Error printing to '{printer}': {ex.Message}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Error building receipt visual for multi-print: {ex.Message}");
+                foreach (var p in targets)
+                {
+                    if (!succeeded.Contains(p) && !failed.Contains(p)) failed.Add(p);
+                }
+            }
+
+            return new MultiPrintResult(succeeded.Count, targets.Count, succeeded, failed);
+        }
+
         public static bool SendBytesToPrinter(string szPrinterName, byte[] bytes)
         {
             if (string.IsNullOrWhiteSpace(szPrinterName) || bytes == null || bytes.Length == 0) return false;

@@ -122,6 +122,22 @@ namespace DoubleShoter.Services
             return remote > current;
         }
 
+        public static bool ShouldPromptStartupUpdate(UpdateCheckResult? result, string? dismissedVersion)
+        {
+            if (result == null || !result.Success || !result.IsUpdateAvailable || result.ReleaseInfo == null)
+            {
+                return false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(dismissedVersion) &&
+                string.Equals(result.ReleaseInfo.Version.Trim(), dismissedVersion.Trim().TrimStart('v', 'V'), StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
         public static bool IsTrustedDownloadUrl(string? url)
         {
             if (string.IsNullOrWhiteSpace(url)) return false;

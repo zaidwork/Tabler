@@ -932,12 +932,75 @@ namespace DoubleShoter.ViewModels
         {
             if (SelectedTable == null || ActiveOrder == null || ActiveOrderItems.Count == 0) return;
 
-            // Open thermal print dialog/preview window
             var cashierName = _mainViewModel.CurrentUser?.Username ?? "كاشير";
-            var printWin = new DoubleShoter.Views.PrintReceiptView(SelectedTable.Number, ActiveOrder.Id, cashierName, ActiveOrderItems.ToList(), ActiveOrderTotal, ActiveOrderNotes);
-            printWin.Discount = ActiveOrderDiscount;
-            printWin.Owner = Application.Current.MainWindow;
-            printWin.ShowDialog();
+            string badge = SettingsHelper.Current.ShowReceiptBadge
+                ? (!string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptCashierBadge)
+                    ? SettingsHelper.Current.ReceiptCashierBadge
+                    : "🧾 فاتورة حساب")
+                : string.Empty;
+
+            PrintDirectlyToAllConnectedPrinters(
+                SelectedTable.Number,
+                ActiveOrder.Id,
+                cashierName,
+                ActiveOrderItems.ToList(),
+                ActiveOrderTotal,
+                ActiveOrderDiscount,
+                ActiveOrderNotes ?? string.Empty,
+                badge);
+        }
+
+        private static void PrintDirectlyToAllConnectedPrinters(
+            int tableNumber,
+            int orderId,
+            string cashierName,
+            List<POSOrderItem> items,
+            double total,
+            double discount,
+            string notes,
+            string badge)
+        {
+            var result = PrinterHelper.PrintReceiptToAllConnectedPrinters(
+                tableNumber,
+                orderId,
+                cashierName,
+                items,
+                total,
+                discount,
+                notes,
+                badge,
+                openCashDrawer: false);
+
+            if (result.TotalAttempted == 0)
+            {
+                ToastManager.ShowWarning(
+                    "لم يتم العثور على طابعات حقيقية متصلة! تأكد من تشغيل الطابعة وتوصيلها أو اختيارها في الإعدادات.",
+                    "لا توجد طابعات متصلة");
+                return;
+            }
+
+            if (result.SucceededCount == result.TotalAttempted)
+            {
+                string names = string.Join("، ", result.SucceededPrinters);
+                ToastManager.ShowSuccess(
+                    $"تم إرسال الفاتورة فوراً إلى جميع الطابعات المتصلة ({result.SucceededCount}): {names}",
+                    "طباعة فورية");
+            }
+            else if (result.SucceededCount > 0)
+            {
+                string okNames = string.Join("، ", result.SucceededPrinters);
+                string failNames = string.Join("، ", result.FailedPrinters);
+                ToastManager.ShowWarning(
+                    $"تمت الطباعة على {result.SucceededCount} من {result.TotalAttempted} طابعة.\nنجح: {okNames}\nتعذر: {failNames}",
+                    "طباعة جزئية");
+            }
+            else
+            {
+                string failNames = string.Join("، ", result.FailedPrinters);
+                ToastManager.ShowWarning(
+                    $"تعذرت الطباعة على الطابعات المتصلة ({failNames}). يرجى التحقق من الورق والاتصال.",
+                    "تعذر الطباعة");
+            }
         }
 
         [RelayCommand]
@@ -1707,10 +1770,21 @@ namespace DoubleShoter.ViewModels
                     Note = i.Note ?? string.Empty
                 }).ToList();
 
-                var printWin = new DoubleShoter.Views.PrintReceiptView(order.DisplayTableNumber, order.Id, "إعادة طباعة", posItems, order.Total, order.Notes ?? string.Empty);
-                printWin.Discount = order.Discount; // pass discount
-                printWin.Owner = Application.Current.MainWindow;
-                printWin.ShowDialog();
+                string badge = SettingsHelper.Current.ShowReceiptBadge
+                    ? (!string.IsNullOrWhiteSpace(SettingsHelper.Current.ReceiptCashierBadge)
+                        ? SettingsHelper.Current.ReceiptCashierBadge
+                        : "🧾 إعادة طباعة فاتورة")
+                    : string.Empty;
+
+                PrintDirectlyToAllConnectedPrinters(
+                    order.DisplayTableNumber,
+                    order.Id,
+                    "إعادة طباعة",
+                    posItems,
+                    order.Total,
+                    order.Discount,
+                    order.Notes ?? string.Empty,
+                    badge);
             }
             catch (Exception ex)
             {

@@ -720,5 +720,67 @@ namespace DoubleShoter.Tests
 
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         }
+
+        [Fact]
+        public void ShouldPromptStartupUpdate_PromptsOnlyWhenNewerAndNotDismissed()
+        {
+            var release = new DoubleShoter.Services.UpdateReleaseInfo(
+                Version: "3.3.0",
+                DownloadUrl: "https://github.com/zaidwork/Tabler/releases/download/v3.3.0/Roma_Cafe_Setup_v3.3.0.exe",
+                Sha256: new string('b', 64),
+                ReleaseNotes: "تحديث جديد");
+
+            var available = new DoubleShoter.Services.UpdateCheckResult(true, true, "3.2.0", release);
+            var upToDate = new DoubleShoter.Services.UpdateCheckResult(true, false, "3.3.0", release);
+            var failed = new DoubleShoter.Services.UpdateCheckResult(false, false, "3.2.0", null, "offline");
+
+            Assert.True(DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(available, dismissedVersion: null));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(available, dismissedVersion: "3.3.0"));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(upToDate, dismissedVersion: null));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(failed, dismissedVersion: null));
+            Assert.False(DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(null, dismissedVersion: null));
+        }
+
+        [Fact]
+        public void IsVirtualPrinter_FiltersVirtualDrivers_AndAllowsRealThermalPrinters()
+        {
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Microsoft Print to PDF"));
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Microsoft XPS Document Writer"));
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Fax"));
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("OneNote (Desktop)"));
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Send To OneNote 2016"));
+            Assert.True(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Adobe PDF"));
+
+            Assert.False(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("XP-80C"));
+            Assert.False(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("EPSON TM-T20III Receipt"));
+            Assert.False(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("POS-80-Kitchen"));
+            Assert.False(DoubleShoter.Helpers.PrinterHelper.IsVirtualPrinter("Rongta RP326"));
+        }
+
+        [Fact]
+        public void ResolveConnectedPhysicalPrinters_ReturnsAllPhysicalPrintersDeduplicated_ExcludingVirtualAndOffline()
+        {
+            var configured = new[] { "XP-80C", "POS-80-Kitchen", "Microsoft Print to PDF", "XP-80C" };
+            var installed = new[]
+            {
+                "Microsoft Print to PDF",
+                "Microsoft XPS Document Writer",
+                "Fax",
+                "XP-80C",
+                "POS-80-Kitchen",
+                "POS-80-Bar",
+                "Offline-Thermal-80"
+            };
+            var offline = new[] { "Offline-Thermal-80" };
+
+            var resolved = DoubleShoter.Helpers.PrinterHelper.ResolveConnectedPhysicalPrinters(configured, installed, offline);
+
+            Assert.Equal(3, resolved.Count);
+            Assert.Equal("XP-80C", resolved[0]);
+            Assert.Equal("POS-80-Kitchen", resolved[1]);
+            Assert.Equal("POS-80-Bar", resolved[2]);
+            Assert.DoesNotContain("Microsoft Print to PDF", resolved);
+            Assert.DoesNotContain("Offline-Thermal-80", resolved);
+        }
     }
 }

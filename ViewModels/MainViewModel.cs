@@ -86,6 +86,7 @@ namespace DoubleShoter.ViewModels
         private System.Windows.Threading.DispatcherTimer? _timer;
         private int _weatherUpdateCounter = 0;
         private bool _hasCheckedUpdatesThisSession = false;
+        private string? _dismissedUpdateVersion = null;
 
         public DoubleShoter.Services.UpdateReleaseInfo? LatestAvailableUpdate { get; set; }
 
@@ -104,33 +105,68 @@ namespace DoubleShoter.ViewModels
             if (value != null)
             {
                 _ = LoadWeatherAsync();
-                if (IsAdminRole(value.Role) && !_hasCheckedUpdatesThisSession)
+                if (IsAdminRole(value.Role) && LatestAvailableUpdate != null)
                 {
-                    _hasCheckedUpdatesThisSession = true;
-                    _ = CheckForUpdatesSilentlyAsync();
+                    ToastManager.ShowInfo(
+                        $"يتوفر تحديث جديد للنظام (v{LatestAvailableUpdate.Version})! افتح شاشة الإدارة ← الإعدادات للتثبيت بضغطة زر.",
+                        "تحديث متاح للنظام");
                 }
             }
         }
 
-        private async Task CheckForUpdatesSilentlyAsync()
+        /// <summary>
+        /// Runs automatically on application startup (including first launch after installation)
+        /// and shows an interactive live update dialog directly to the user whenever a newer release exists.
+        /// </summary>
+        public async Task CheckForUpdatesOnStartupAsync(Window? ownerWindow)
         {
+            if (_hasCheckedUpdatesThisSession) return;
+            _hasCheckedUpdatesThisSession = true;
+
             try
             {
                 var result = await DoubleShoter.Services.AutoUpdateService.Instance.CheckForUpdateAsync();
-                if (result.Success && result.IsUpdateAvailable && result.ReleaseInfo != null)
+                if (!DoubleShoter.Services.AutoUpdateService.ShouldPromptStartupUpdate(result, _dismissedUpdateVersion))
                 {
-                    LatestAvailableUpdate = result.ReleaseInfo;
-                    Application.Current?.Dispatcher.Invoke(() =>
-                    {
-                        ToastManager.ShowInfo(
-                            $"يتوفر تحديث جديد للنظام (v{result.ReleaseInfo.Version})! افتح شاشة الإدارة ← الإعدادات للتثبيت بضغطة زر.",
-                            "تحديث متاح للنظام");
-                    });
+                    return;
                 }
+
+                var release = result.ReleaseInfo!;
+                LatestAvailableUpdate = release;
+
+                var dispatcher = Application.Current?.Dispatcher;
+                if (dispatcher == null) return;
+
+                await dispatcher.InvokeAsync(() =>
+                {
+                    try
+                    {
+                        var owner = ownerWindow ?? Application.Current?.MainWindow;
+                        if (owner == null || !owner.IsLoaded) return;
+
+                        var dialog = new Views.UpdatePromptDialog(result.CurrentVersion, release)
+                        {
+                            Owner = owner
+                        };
+                        dialog.ShowDialog();
+
+                        if (dialog.WasDismissedByUser)
+                        {
+                            _dismissedUpdateVersion = release.Version;
+                            ToastManager.ShowInfo(
+                                $"يمكنك تثبيت الإصدار v{release.Version} في أي وقت من شاشة الإدارة ← الإعدادات.",
+                                "تحديث متاح");
+                        }
+                    }
+                    catch (Exception exUi)
+                    {
+                        System.Diagnostics.Debug.WriteLine($"Startup update dialog skipped: {exUi.Message}");
+                    }
+                }).Task;
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"Silent update check skipped: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"Startup update check skipped: {ex.Message}");
             }
         }
 

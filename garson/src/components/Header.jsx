@@ -53,7 +53,7 @@ export default function Header({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5">
                     <h1 className="text-sm sm:text-base font-black text-[#F5EBE0] tracking-wide leading-tight truncate">ROMA Cafe</h1>
-                    <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[#D4A373]/20 border border-[#D4A373]/40 text-[#D4A373] font-bold">v3.1</span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[#D4A373]/20 border border-[#D4A373]/40 text-[#D4A373] font-bold">v3.2</span>
                   </div>
                   <p className="text-[10px] text-[#DDB892] font-semibold hidden sm:block truncate">تطبيق الجارسون فائق السرعة</p>
                 </div>

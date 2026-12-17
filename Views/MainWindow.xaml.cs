@@ -24,7 +24,7 @@ namespace DoubleShoter.Views
         // STARTUP / SHUTDOWN
         // ══════════════════════════════════════════════════════════════════
 
-        private void MainWindow_Loaded(object sender, RoutedEventArgs e)
+        private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
         {
             // 1. Prepare title polling timer (starts lazily only when YouTube panel/mini-player is open)
             _titleTimer = new System.Windows.Threading.DispatcherTimer();
@@ -35,6 +35,17 @@ namespace DoubleShoter.Views
             if (DataContext is ViewModels.MainViewModel vm)
             {
                 vm.PropertyChanged += Vm_PropertyChanged;
+
+                // 3. Automatic OTA update check shortly after window finishes rendering (including first-time install!)
+                try
+                {
+                    await System.Threading.Tasks.Task.Delay(1200);
+                    if (IsLoaded)
+                    {
+                        await vm.CheckForUpdatesOnStartupAsync(this);
+                    }
+                }
+                catch { }
             }
         }
 
