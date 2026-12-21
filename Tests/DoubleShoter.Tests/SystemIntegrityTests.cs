@@ -955,9 +955,21 @@ namespace DoubleShoter.Tests
         {
             Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("RM-482910"));
             Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("rm482910"));
-            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("قة-482910")); // Arabic keyboard layout for RM-
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("قة-482910")); // Arabic 101 lowercase
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("ٌ’-482910")); // Arabic 101 Shift+R Shift+M
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("ٌ'-482910")); // Arabic Shift+R ASCII apostrophe
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("ٌ/-482910")); // Arabic 102 Shift+R Shift+M
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("ٌ’_٤٨٢٩١٠")); // Shifted Arabic + underscore + Arabic digits
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("ٌة-482910")); // Mixed shift release
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("]C0RM-482910")); // Code 128 AIM ID prefix
             Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("٤٨٢٩١٠"));
             Assert.Equal(string.Empty, DoubleShoter.Services.LoyaltyService.NormalizeCardCode("not-a-card"));
+
+            // ExtractExplicitCardCode must require explicit RM/Arabic prefix and NEVER match bare numbers or phone numbers
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.ExtractExplicitCardCode("ٌ’-482910"));
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.ExtractExplicitCardCode("]C1RM-482910"));
+            Assert.Equal(string.Empty, DoubleShoter.Services.LoyaltyService.ExtractExplicitCardCode("482910"));
+            Assert.Equal(string.Empty, DoubleShoter.Services.LoyaltyService.ExtractExplicitCardCode("0599123456"));
         }
 
         [Fact]
@@ -991,10 +1003,67 @@ namespace DoubleShoter.Tests
             foreach (char ch in "RM-123456")
             {
                 scanner.FeedChar(ch, t);
-                t += 220; // slow human typing
+                t += 320; // slow human typing
             }
-            scanner.FeedEnter(t + 220);
+            scanner.FeedEnter(t + 320);
             Assert.Null(scanned);
+        }
+
+        [Fact]
+        public void DualChannelBarcodeScanner_HandlesNoEnter_SlowWireless_AltNumpadUnicode_AndDeduplicates()
+        {
+            var engine = new DoubleShoter.Helpers.DualChannelBarcodeScanner(maxInterKeyMs: 250, dedupCooldownMs: 650);
+            var scannedList = new System.Collections.Generic.List<string>();
+            engine.BarcodeScanned += code => scannedList.Add(code);
+
+            // 1. Standard HID mode: BOTH PreviewKeyDown AND PreviewTextInput fire -> must emit ONCE (no duplicate popup!)
+            long t = 1000;
+            var keys = new[]
+            {
+                System.Windows.Input.Key.R, System.Windows.Input.Key.M, System.Windows.Input.Key.OemMinus,
+                System.Windows.Input.Key.D4, System.Windows.Input.Key.D8, System.Windows.Input.Key.D2,
+                System.Windows.Input.Key.D9, System.Windows.Input.Key.D1, System.Windows.Input.Key.D0
+            };
+            string textChars = "RM-482910";
+            for (int i = 0; i < keys.Length; i++)
+            {
+                engine.FeedKeyDown(keys[i], System.Windows.Input.ModifierKeys.None, t);
+                engine.FeedTextInput(textChars[i].ToString(), t + 1);
+                t += 18;
+            }
+            Assert.True(engine.FeedTerminator(t + 10));
+            engine.FeedTextInput("\r", t + 12);
+            Assert.Single(scannedList);
+            Assert.Equal("RM-482910", scannedList[0]);
+
+            // 2. 2D Scanner (like Tovi Ta2) in Alt+Numpad / Unicode mode with NO Enter suffix + slower 140ms wireless cadence!
+            t = 3000;
+            foreach (char ch in "ٌ’-773311")
+            {
+                // Alt+Numpad sends System/NumPad with Alt held -> physical channel ignores it, text channel captures final char
+                engine.FeedKeyDown(System.Windows.Input.Key.NumPad0, System.Windows.Input.ModifierKeys.Alt, t);
+                engine.FeedTextInput(ch.ToString(), t + 5);
+                t += 140;
+            }
+            // No Enter arrives -> idle flush after 180ms automatically triggers!
+            Assert.True(engine.TryFlushIdle(t + 180));
+            Assert.Equal(2, scannedList.Count);
+            Assert.Equal("RM-773311", scannedList[1]);
+
+            // 3. Bare 6 digits without Enter MUST NOT auto-trigger idle flush (protects manual price/number typing!)
+            t = 6000;
+            foreach (char ch in "482910")
+            {
+                engine.FeedTextInput(ch.ToString(), t);
+                t += 40;
+            }
+            Assert.False(engine.TryFlushIdle(t + 180));
+            Assert.Equal(2, scannedList.Count);
+
+            // 4. StripScannedSuffix removes accidental barcode burst from a focused search box cleanly
+            Assert.Equal("لاتيه", DoubleShoter.Helpers.DualChannelBarcodeScanner.StripScannedSuffix("لاتيهRM-482910", "RM-482910"));
+            Assert.Equal("", DoubleShoter.Helpers.DualChannelBarcodeScanner.StripScannedSuffix("ٌ’-482910", "RM-482910"));
+            Assert.Equal("قهوة", DoubleShoter.Helpers.DualChannelBarcodeScanner.StripScannedSuffix("قهوة", "RM-482910"));
         }
 
         [Fact]

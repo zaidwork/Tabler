@@ -27,6 +27,9 @@ namespace DoubleShoter.Services
         };
 
         private static readonly Regex DigitsOnlyRegex = new(@"[^0-9]", RegexOptions.Compiled);
+        private static readonly Regex ExplicitCardCodeRegex = new(
+            @"(?:RM|قة|قـة|قل|ٌ’|ٌ'|ٌ‘|ٌ/|ٌة|ق’|ق'|ق/|R’|R'|Rة|قM|ٌM|لإ’|لإ'|لإ/|لإة)[-_\s]?(\d{6,10})(?!\d)",
+            RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
         private LoyaltyService()
         {
@@ -67,37 +70,53 @@ namespace DoubleShoter.Services
         }
 
         /// <summary>
-        /// Normalizes scanned/typed customer card codes (RM-482910, rm482910, Arabic layout قة-482910, or 6-8 digits)
-        /// into canonical uppercase RM-XXXXXX format. Returns empty string if not a valid card code.
+        /// Extracts an explicit ROMA Club card code (RM-XXXXXX) from raw scanner or text input,
+        /// supporting English, Arabic 101/102 lowercase &amp; Shift-modified layouts (قة-, ٌ’-, ٌ/-, etc.),
+        /// Arabic/Persian numerals, underscore/space separators, and Code 128 AIM ID prefixes (]C0, ]C1).
+        /// Never matches bare digits or phone numbers (safe for automatic no-Enter scanner flush).
+        /// </summary>
+        public static string ExtractExplicitCardCode(string? raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+
+            var sb = new StringBuilder(raw.Length);
+            foreach (char ch in NumberParser.NormalizeDigits(raw))
+            {
+                if (char.IsControl(ch) || ch == '\u200E' || ch == '\u200F' || (ch >= '\u202A' && ch <= '\u202E'))
+                    continue;
+                sb.Append(ch);
+            }
+
+            string cleaned = sb.ToString().Trim();
+            if (string.IsNullOrEmpty(cleaned)) return string.Empty;
+
+            var match = ExplicitCardCodeRegex.Match(cleaned);
+            if (match.Success)
+            {
+                return $"RM-{match.Groups[1].Value}";
+            }
+
+            return string.Empty;
+        }
+
+        /// <summary>
+        /// Normalizes scanned/typed customer card codes (RM-482910, rm482910, Arabic layouts قة-/ٌ’-, AIM prefixes,
+        /// or manually typed 6-8 digit short card numbers) into canonical uppercase RM-XXXXXX format.
         /// </summary>
         public static string NormalizeCardCode(string? raw)
         {
             if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
 
-            // Convert Arabic digits + common Arabic-layout mistyped RM prefix (R='ق', M='ة'/'ل')
+            string explicitCode = ExtractExplicitCardCode(raw);
+            if (!string.IsNullOrEmpty(explicitCode))
+            {
+                return explicitCode;
+            }
+
             string cleaned = NumberParser.NormalizeDigits(raw.Trim())
-                .Replace("قة", "RM", StringComparison.Ordinal)
-                .Replace("قـة", "RM", StringComparison.Ordinal)
-                .Replace(" ", string.Empty, StringComparison.Ordinal)
-                .ToUpperInvariant();
+                .Replace(" ", string.Empty, StringComparison.Ordinal);
 
-            if (cleaned.StartsWith("RM-", StringComparison.Ordinal))
-            {
-                string suffix = cleaned[3..];
-                return suffix.Length >= 6 && suffix.Length <= 10 && suffix.All(char.IsDigit)
-                    ? $"RM-{suffix}"
-                    : string.Empty;
-            }
-
-            if (cleaned.StartsWith("RM", StringComparison.Ordinal))
-            {
-                string suffix = cleaned[2..].TrimStart('-');
-                return suffix.Length >= 6 && suffix.Length <= 10 && suffix.All(char.IsDigit)
-                    ? $"RM-{suffix}"
-                    : string.Empty;
-            }
-
-            // Pure 6-8 digit short card number typed manually by cashier
+            // Pure 6-8 digit short card number typed manually by cashier (exclude 05x mobile prefixes)
             if (cleaned.Length >= 6 && cleaned.Length <= 8 && cleaned.All(char.IsDigit) && !cleaned.StartsWith("05", StringComparison.Ordinal))
             {
                 return $"RM-{cleaned}";

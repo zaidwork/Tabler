@@ -331,6 +331,8 @@ namespace DoubleShoter.ViewModels
             }
         }
 
+        private bool _isCustomerScanDialogOpen = false;
+
         [RelayCommand]
         private async System.Threading.Tasks.Task OpenCustomerScanDialog()
         {
@@ -339,6 +341,10 @@ namespace DoubleShoter.ViewModels
 
         public async System.Threading.Tasks.Task OpenCustomerScanWithCodeAsync(string? scannedCode)
         {
+            if (_isCustomerScanDialogOpen) return;
+            _isCustomerScanDialogOpen = true;
+            try
+            {
             var targets = new List<DoubleShoter.Views.LoyaltyTargetOption>();
             DoubleShoter.Views.LoyaltyTargetOption? defaultTarget = null;
 
@@ -482,6 +488,11 @@ namespace DoubleShoter.ViewModels
                     ? $"تم ربط {dialog.SelectedCustomer.FullName} وتطبيق هدية ({dialog.SelectedReward.Title}) بنجاح!"
                     : $"تم ربط كرت الزبون ({dialog.SelectedCustomer.FullName}) بالفاتورة — ستُضاف نقاطه تلقائياً عند الدفع.",
                 "ROMA Club");
+            }
+            finally
+            {
+                _isCustomerScanDialogOpen = false;
+            }
         }
 
         [RelayCommand]

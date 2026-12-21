@@ -13,24 +13,66 @@ namespace DoubleShoter.Views
         private readonly System.Threading.SemaphoreSlim _previewInitLock = new(1, 1);
         private System.Windows.Threading.DispatcherTimer? _titleTimer;
 
-        // ── Global USB/Bluetooth Barcode Scanner Listener (Arabic-layout safe!) ──
-        private readonly Helpers.BarcodeScannerBuffer _barcodeScanner = new(maxInterKeyMs: 80);
+        // ── Global USB/2D/Bluetooth Barcode Scanner Listener (Dual-Channel + Arabic-layout + No-Enter safe!) ──
+        private readonly Helpers.DualChannelBarcodeScanner _barcodeScanner = new(maxInterKeyMs: 250, dedupCooldownMs: 650);
         private readonly System.Diagnostics.Stopwatch _scannerClock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly System.Windows.Threading.DispatcherTimer _scannerIdleTimer;
 
         public MainWindow()
         {
             InitializeComponent();
+            _scannerIdleTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = System.TimeSpan.FromMilliseconds(180)
+            };
+            _scannerIdleTimer.Tick += ScannerIdleTimer_Tick;
+
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
             PreviewKeyDown += MainWindow_PreviewKeyDown;
+            PreviewTextInput += MainWindow_PreviewTextInput;
             _barcodeScanner.BarcodeScanned += OnGlobalBarcodeScanned;
         }
 
         private void OnGlobalBarcodeScanned(string cardCode)
         {
+            _scannerIdleTimer.Stop();
+
+            // Strip any accidental raw barcode burst typed into a focused TextBox (e.g. POS product search)
+            if (System.Windows.Input.Keyboard.FocusedElement is TextBox focusedTextBox)
+            {
+                string cleaned = Helpers.DualChannelBarcodeScanner.StripScannedSuffix(focusedTextBox.Text, cardCode);
+                if (!string.Equals(cleaned, focusedTextBox.Text, System.StringComparison.Ordinal))
+                {
+                    focusedTextBox.Text = cleaned;
+                    focusedTextBox.CaretIndex = cleaned.Length;
+                }
+            }
+
             if (DataContext is ViewModels.MainViewModel vm)
             {
                 vm.HandleGlobalBarcodeScanned(cardCode);
+            }
+        }
+
+        private void ScannerIdleTimer_Tick(object? sender, System.EventArgs e)
+        {
+            _scannerIdleTimer.Stop();
+            if (DataContext is not ViewModels.MainViewModel vm || !vm.IsLoggedIn)
+            {
+                _barcodeScanner.Reset();
+                return;
+            }
+
+            _barcodeScanner.TryFlushIdle(_scannerClock.ElapsedMilliseconds);
+        }
+
+        private void ArmScannerIdleTimer()
+        {
+            _scannerIdleTimer.Stop();
+            if (_barcodeScanner.HasPendingInput)
+            {
+                _scannerIdleTimer.Start();
             }
         }
 
@@ -39,26 +81,31 @@ namespace DoubleShoter.Views
             if (DataContext is not ViewModels.MainViewModel vm || !vm.IsLoggedIn) return;
 
             long nowMs = _scannerClock.ElapsedMilliseconds;
-            if (e.Key == System.Windows.Input.Key.Return || e.Key == System.Windows.Input.Key.Enter)
+            var actualKey = Helpers.BarcodeScannerBuffer.ResolveActualKey(e);
+            if (_barcodeScanner.FeedKeyDown(actualKey, System.Windows.Input.Keyboard.Modifiers, nowMs))
             {
-                if (_barcodeScanner.FeedEnter(nowMs))
-                {
-                    e.Handled = true;
-                }
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
                 return;
             }
 
-            char? mapped = Helpers.BarcodeScannerBuffer.MapPhysicalKeyToBarcodeChar(e.Key);
-            if (mapped.HasValue)
+            ArmScannerIdleTimer();
+        }
+
+        private void MainWindow_PreviewTextInput(object sender, System.Windows.Input.TextCompositionEventArgs e)
+        {
+            if (DataContext is not ViewModels.MainViewModel vm || !vm.IsLoggedIn) return;
+            if (string.IsNullOrEmpty(e.Text)) return;
+
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            if (_barcodeScanner.FeedTextInput(e.Text, nowMs))
             {
-                _barcodeScanner.FeedChar(mapped.Value, nowMs);
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
+                return;
             }
-            else if (e.Key != System.Windows.Input.Key.LeftShift &&
-                     e.Key != System.Windows.Input.Key.RightShift &&
-                     e.Key != System.Windows.Input.Key.CapsLock)
-            {
-                _barcodeScanner.Reset();
-            }
+
+            ArmScannerIdleTimer();
         }
 
         // ══════════════════════════════════════════════════════════════════
@@ -114,6 +161,9 @@ namespace DoubleShoter.Views
         {
             try
             {
+                _scannerIdleTimer.Stop();
+                _scannerIdleTimer.Tick -= ScannerIdleTimer_Tick;
+
                 if (_titleTimer != null)
                 {
                     _titleTimer.Stop();

@@ -28,6 +28,12 @@ namespace DoubleShoter.Views
     {
         private readonly List<LoyaltyTargetOption> _targets;
         private LoyaltyCustomerDetail? _currentDetail;
+        private readonly Helpers.DualChannelBarcodeScanner _dialogScanner = new(maxInterKeyMs: 250, dedupCooldownMs: 650);
+        private readonly System.Diagnostics.Stopwatch _scannerClock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly System.Windows.Threading.DispatcherTimer _scannerIdleTimer;
+        private readonly System.Windows.Threading.DispatcherTimer _textAutoLookupTimer;
+        private bool _isUpdatingSearchBoxInternally = false;
+        private string _lastAutoLookedUpCode = string.Empty;
 
         public LoyaltyCustomer? SelectedCustomer => _currentDetail?.Customer;
         public CustomerReward? SelectedReward { get; private set; }
@@ -38,6 +44,44 @@ namespace DoubleShoter.Views
         {
             InitializeComponent();
             _targets = targets ?? new List<LoyaltyTargetOption>();
+
+            _scannerIdleTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(180)
+            };
+            _scannerIdleTimer.Tick += (_, _) =>
+            {
+                _scannerIdleTimer.Stop();
+                _dialogScanner.TryFlushIdle(_scannerClock.ElapsedMilliseconds);
+            };
+
+            _textAutoLookupTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(220)
+            };
+            _textAutoLookupTimer.Tick += (_, _) =>
+            {
+                _textAutoLookupTimer.Stop();
+                string explicitCode = LoyaltyService.ExtractExplicitCardCode(SearchBox.Text);
+                if (!string.IsNullOrEmpty(explicitCode) &&
+                    !string.Equals(explicitCode, _lastAutoLookedUpCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    _lastAutoLookedUpCode = explicitCode;
+                    _dialogScanner.Reset();
+                    _scannerIdleTimer.Stop();
+                    SetSearchBoxTextSilently(explicitCode);
+                    _ = LookupAsync(explicitCode);
+                }
+            };
+
+            PreviewKeyDown += Dialog_PreviewKeyDown;
+            PreviewTextInput += Dialog_PreviewTextInput;
+            _dialogScanner.BarcodeScanned += OnDialogBarcodeScanned;
+            Closed += (_, _) =>
+            {
+                _scannerIdleTimer.Stop();
+                _textAutoLookupTimer.Stop();
+            };
 
             TargetOrderCombo.ItemsSource = _targets;
             if (defaultTarget != null)
@@ -54,14 +98,93 @@ namespace DoubleShoter.Views
             {
                 if (!string.IsNullOrWhiteSpace(initialScanOrQuery))
                 {
-                    SearchBox.Text = initialScanOrQuery;
+                    SetSearchBoxTextSilently(initialScanOrQuery);
+                    _lastAutoLookedUpCode = LoyaltyService.ExtractExplicitCardCode(initialScanOrQuery);
                     await LookupAsync(initialScanOrQuery);
                 }
                 else
                 {
-                    SearchBox.Focus();
+                    await Dispatcher.BeginInvoke(() =>
+                    {
+                        SearchBox.Focus();
+                        Keyboard.Focus(SearchBox);
+                    });
                 }
             };
+        }
+
+        private void SetSearchBoxTextSilently(string value)
+        {
+            _isUpdatingSearchBoxInternally = true;
+            try
+            {
+                SearchBox.Text = value;
+                SearchBox.CaretIndex = value.Length;
+            }
+            finally
+            {
+                _isUpdatingSearchBoxInternally = false;
+            }
+        }
+
+        private void ArmDialogIdleTimer()
+        {
+            _scannerIdleTimer.Stop();
+            if (_dialogScanner.HasPendingInput)
+            {
+                _scannerIdleTimer.Start();
+            }
+        }
+
+        private void Dialog_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            var actualKey = Helpers.BarcodeScannerBuffer.ResolveActualKey(e);
+            if (_dialogScanner.FeedKeyDown(actualKey, Keyboard.Modifiers, nowMs))
+            {
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
+                return;
+            }
+            ArmDialogIdleTimer();
+        }
+
+        private void Dialog_PreviewTextInput(object sender, TextCompositionEventArgs e)
+        {
+            if (string.IsNullOrEmpty(e.Text)) return;
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            if (_dialogScanner.FeedTextInput(e.Text, nowMs))
+            {
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
+                return;
+            }
+            ArmDialogIdleTimer();
+        }
+
+        private void OnDialogBarcodeScanned(string cardCode)
+        {
+            _scannerIdleTimer.Stop();
+            _textAutoLookupTimer.Stop();
+            Dispatcher.BeginInvoke(async () =>
+            {
+                _lastAutoLookedUpCode = cardCode;
+                SetSearchBoxTextSilently(cardCode);
+                await LookupAsync(cardCode);
+            });
+        }
+
+        private void SearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+        {
+            if (_isUpdatingSearchBoxInternally) return;
+
+            _textAutoLookupTimer.Stop();
+            string explicitCode = LoyaltyService.ExtractExplicitCardCode(SearchBox.Text);
+            if (!string.IsNullOrEmpty(explicitCode) &&
+                !string.Equals(explicitCode, _lastAutoLookedUpCode, StringComparison.OrdinalIgnoreCase))
+            {
+                _textAutoLookupTimer.Start();
+            }
         }
 
         private void Window_MouseDown(object sender, MouseButtonEventArgs e)
@@ -77,7 +200,18 @@ namespace DoubleShoter.Views
             if (e.Key == Key.Enter)
             {
                 e.Handled = true;
-                await LookupAsync(SearchBox.Text);
+                string raw = SearchBox.Text;
+                string explicitCode = LoyaltyService.ExtractExplicitCardCode(raw);
+                if (!string.IsNullOrEmpty(explicitCode))
+                {
+                    _lastAutoLookedUpCode = explicitCode;
+                    SetSearchBoxTextSilently(explicitCode);
+                    await LookupAsync(explicitCode);
+                }
+                else
+                {
+                    await LookupAsync(raw);
+                }
             }
         }
 
