@@ -93,35 +93,31 @@ namespace DoubleShoter.Views
                     TablesTabScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                 }
 
-                // --- TAB 5: SETTINGS & TOOLS ---
-                if (SettingsTabGrid != null)
+                // --- TAB 5: EXECUTIVE SETTINGS DASHBOARD (Narrow stacking) ---
+                if (EmployeeAccountsInnerGrid != null)
                 {
-                    SettingsTabGrid.MinWidth = 0;
-                    SettingsCol1.Width = new GridLength(0);
-                    SettingsRow0.Height = GridLength.Auto;
-                    SettingsRow1.Height = GridLength.Auto;
+                    EmployeeAccountsInnerCol1.Width = new GridLength(0);
+                    EmployeeAccountsInnerRow0.Height = GridLength.Auto;
+                    EmployeeAccountsInnerRow1.Height = GridLength.Auto;
+
+                    Grid.SetRow(EmployeeAccountsDetailsForm, 1);
+                    Grid.SetColumn(EmployeeAccountsDetailsForm, 0);
+
+                    EmployeeAccountsListDataGrid.Margin = new Thickness(0, 0, 0, 14);
+                    EmployeeAccountsDetailsForm.Margin = new Thickness(0, 8, 0, 0);
+                }
+
+                if (SettingsMiddleRowGrid != null)
+                {
+                    SettingsMidCol0.Width = new GridLength(1, GridUnitType.Star);
+                    SettingsMidSpacer.Width = new GridLength(0);
+                    SettingsMidCol1.Width = new GridLength(0);
+                    SettingsMidRow0.Height = GridLength.Auto;
+                    SettingsMidRow1.Height = GridLength.Auto;
 
                     Grid.SetRow(SettingsToolsColumn, 1);
                     Grid.SetColumn(SettingsToolsColumn, 0);
-
-                    EmployeeAccountsGrid.Margin = new Thickness(0, 0, 0, 15);
-                    SettingsToolsColumn.Margin = new Thickness(0, 15, 0, 0);
-                    SettingsTabScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-
-                    // Inner employee accounts nested layout
-                    if (EmployeeAccountsInnerGrid != null)
-                    {
-                        EmployeeAccountsInnerGrid.MinWidth = 0;
-                        EmployeeAccountsInnerCol1.Width = new GridLength(0);
-                        EmployeeAccountsInnerRow0.Height = new GridLength(280);
-                        EmployeeAccountsInnerRow1.Height = GridLength.Auto;
-
-                        Grid.SetRow(EmployeeAccountsDetailsForm, 1);
-                        Grid.SetColumn(EmployeeAccountsDetailsForm, 0);
-
-                        EmployeeAccountsListDataGrid.Margin = new Thickness(0, 0, 0, 15);
-                        EmployeeAccountsDetailsForm.Margin = new Thickness(0, 15, 0, 0);
-                    }
+                    SettingsToolsColumn.Margin = new Thickness(0, 14, 0, 0);
                 }
             }
             else
@@ -189,35 +185,31 @@ namespace DoubleShoter.Views
                     TablesTabScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
                 }
 
-                // --- TAB 5: SETTINGS & TOOLS ---
-                if (SettingsTabGrid != null)
+                // --- TAB 5: EXECUTIVE SETTINGS DASHBOARD (Wide spacious 2-col layout) ---
+                if (EmployeeAccountsInnerGrid != null)
                 {
-                    SettingsTabGrid.MinWidth = 1000;
-                    SettingsCol1.Width = new GridLength(360);
-                    SettingsRow0.Height = new GridLength(1, GridUnitType.Star);
-                    SettingsRow1.Height = new GridLength(0);
+                    EmployeeAccountsInnerCol1.Width = new GridLength(350);
+                    EmployeeAccountsInnerRow0.Height = GridLength.Auto;
+                    EmployeeAccountsInnerRow1.Height = new GridLength(0);
+
+                    Grid.SetRow(EmployeeAccountsDetailsForm, 0);
+                    Grid.SetColumn(EmployeeAccountsDetailsForm, 1);
+
+                    EmployeeAccountsListDataGrid.Margin = new Thickness(0, 0, 18, 0);
+                    EmployeeAccountsDetailsForm.Margin = new Thickness(0);
+                }
+
+                if (SettingsMiddleRowGrid != null)
+                {
+                    SettingsMidCol0.Width = new GridLength(1.15, GridUnitType.Star);
+                    SettingsMidSpacer.Width = new GridLength(16);
+                    SettingsMidCol1.Width = new GridLength(0.85, GridUnitType.Star);
+                    SettingsMidRow0.Height = GridLength.Auto;
+                    SettingsMidRow1.Height = new GridLength(0);
 
                     Grid.SetRow(SettingsToolsColumn, 0);
-                    Grid.SetColumn(SettingsToolsColumn, 1);
-
-                    EmployeeAccountsGrid.Margin = new Thickness(0, 0, 15, 0);
-                    SettingsToolsColumn.Margin = new Thickness(0, 0, 10, 0);
-                    SettingsTabScrollViewer.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
-
-                    // Inner employee accounts nested layout
-                    if (EmployeeAccountsInnerGrid != null)
-                    {
-                        EmployeeAccountsInnerGrid.MinWidth = 650;
-                        EmployeeAccountsInnerCol1.Width = new GridLength(280);
-                        EmployeeAccountsInnerRow0.Height = new GridLength(1, GridUnitType.Star);
-                        EmployeeAccountsInnerRow1.Height = new GridLength(0);
-
-                        Grid.SetRow(EmployeeAccountsDetailsForm, 0);
-                        Grid.SetColumn(EmployeeAccountsDetailsForm, 1);
-
-                        EmployeeAccountsListDataGrid.Margin = new Thickness(0, 0, 15, 0);
-                        EmployeeAccountsDetailsForm.Margin = new Thickness(0, 0, 0, 0);
-                    }
+                    Grid.SetColumn(SettingsToolsColumn, 2);
+                    SettingsToolsColumn.Margin = new Thickness(0);
                 }
             }
 

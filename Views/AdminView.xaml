@@ -881,501 +881,622 @@
                 </ScrollViewer>
             </TabItem>
 
-            <!-- TAB 5: BACKUP & RESTORE -->
+            <!-- TAB 5: EXECUTIVE SETTINGS, STAFF, PRINTERS, CLOUD, OTA & BACKUP -->
             <TabItem Header="⚙️ الإعدادات والنسخ الاحتياطي">
-                <ScrollViewer x:Name="SettingsTabScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Disabled">
-                    <Grid x:Name="SettingsTabGrid" Margin="15" MinWidth="1000" Loaded="TabGrid_Loaded">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition x:Name="SettingsCol0" Width="*" />    <!-- Right column: Employee Accounts (List & Form) -->
-                            <ColumnDefinition x:Name="SettingsCol1" Width="460" />  <!-- Left column: Printers & System Settings -->
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition x:Name="SettingsRow0" Height="*" />
-                            <RowDefinition x:Name="SettingsRow1" Height="0" />
-                        </Grid.RowDefinitions>
+                <ScrollViewer x:Name="SettingsTabScrollViewer" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Background="{StaticResource CoffeeCreamBrush}">
+                    <StackPanel x:Name="SettingsTabGrid" Margin="18" Loaded="TabGrid_Loaded">
 
-                        <!-- Employee Accounts Section -->
-                        <Grid x:Name="EmployeeAccountsGrid" Grid.Column="0" Grid.Row="0" Margin="0,0,15,0">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto"/>
-                                <RowDefinition Height="*"/>
-                            </Grid.RowDefinitions>
-                            
-                            <TextBlock Grid.Row="0" Text="إدارة حسابات الموظفين ورموز الدخول (PIN)" FontSize="18" FontWeight="Bold" Margin="0,0,0,15" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                            
-                            <Grid x:Name="EmployeeAccountsInnerGrid" Grid.Row="1" MinWidth="650">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition x:Name="EmployeeAccountsInnerCol0" Width="*"/>     <!-- User List -->
-                                    <ColumnDefinition x:Name="EmployeeAccountsInnerCol1" Width="280"/>   <!-- Add/Edit Form -->
-                                </Grid.ColumnDefinitions>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition x:Name="EmployeeAccountsInnerRow0" Height="*" />
-                                    <RowDefinition x:Name="EmployeeAccountsInnerRow1" Height="0" />
-                                </Grid.RowDefinitions>
-                                
-                                <!-- User List -->
-                                <DataGrid x:Name="EmployeeAccountsListDataGrid" Grid.Column="0" Grid.Row="0" ItemsSource="{Binding Users}" SelectedItem="{Binding SelectedUser}" AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow" HeadersVisibility="Column" Background="Transparent" BorderThickness="0" RowHeight="50" GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="{StaticResource CoffeeCreamBrush}" VerticalScrollBarVisibility="Auto" Margin="0,0,15,0">
-                                    <DataGrid.Columns>
-                                        <DataGridTextColumn Header="اسم الموظف" Binding="{Binding Username}" Width="*">
-                                            <DataGridTextColumn.ElementStyle>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="VerticalAlignment" Value="Center"/>
-                                                    <Setter Property="Padding" Value="10,0"/>
-                                                    <Setter Property="FontWeight" Value="Bold"/>
-                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeDarkTextBrush}"/>
-                                                </Style>
-                                            </DataGridTextColumn.ElementStyle>
-                                        </DataGridTextColumn>
-                                        
-                                        <DataGridTextColumn Header="رمز الدخول (PIN)" Binding="{Binding Pin}" Width="130">
-                                            <DataGridTextColumn.ElementStyle>
-                                                <Style TargetType="TextBlock">
-                                                    <Setter Property="VerticalAlignment" Value="Center"/>
-                                                    <Setter Property="HorizontalAlignment" Value="Center"/>
-                                                    <Setter Property="Foreground" Value="{StaticResource CoffeeDarkTextBrush}"/>
-                                                 </Style>
-                                            </DataGridTextColumn.ElementStyle>
-                                        </DataGridTextColumn>
-
-                                        <DataGridTemplateColumn Header="الصلاحيات" Width="150">
-                                            <DataGridTemplateColumn.CellTemplate>
-                                                <DataTemplate>
-                                                    <Border CornerRadius="6" Padding="8,4" HorizontalAlignment="Center">
-                                                        <Border.Style>
-                                                            <Style TargetType="Border">
-                                                                <Setter Property="Background" Value="#158C6239"/>
-                                                                <Style.Triggers>
-                                                                    <DataTrigger Binding="{Binding Role}" Value="Admin">
-                                                                        <Setter Property="Background" Value="#206A4C9C"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
-                                                                        <Setter Property="Background" Value="#206A4C9C"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding Role}" Value="Waiter">
-                                                                        <Setter Property="Background" Value="#200077B6"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding Role}" Value="جارسون">
-                                                                        <Setter Property="Background" Value="#200077B6"/>
-                                                                    </DataTrigger>
-                                                                    <DataTrigger Binding="{Binding Role}" Value="جرسون">
-                                                                        <Setter Property="Background" Value="#200077B6"/>
-                                                                    </DataTrigger>
-                                                                </Style.Triggers>
-                                                            </Style>
-                                                        </Border.Style>
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <materialDesign:PackIcon Width="14" Height="14" Margin="0,0,4,0" VerticalAlignment="Center">
-                                                                <materialDesign:PackIcon.Style>
-                                                                    <Style TargetType="materialDesign:PackIcon">
-                                                                        <Setter Property="Kind" Value="CashRegister"/>
-                                                                        <Setter Property="Foreground" Value="{StaticResource CoffeeWarmBrush}"/>
-                                                                        <Style.Triggers>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="Admin">
-                                                                                <Setter Property="Kind" Value="ShieldCrownOutline"/>
-                                                                                <Setter Property="Foreground" Value="#6A4C9C"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
-                                                                                <Setter Property="Kind" Value="ShieldCrownOutline"/>
-                                                                                <Setter Property="Foreground" Value="#6A4C9C"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="Waiter">
-                                                                                <Setter Property="Kind" Value="HumanGreeting"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="جارسون">
-                                                                                <Setter Property="Kind" Value="HumanGreeting"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="جرسون">
-                                                                                <Setter Property="Kind" Value="HumanGreeting"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                        </Style.Triggers>
-                                                                    </Style>
-                                                                </materialDesign:PackIcon.Style>
-                                                            </materialDesign:PackIcon>
-                                                            <TextBlock FontSize="12" FontWeight="Bold" VerticalAlignment="Center">
-                                                                <TextBlock.Style>
-                                                                    <Style TargetType="TextBlock">
-                                                                        <Setter Property="Text" Value="كاشير (Cashier)"/>
-                                                                        <Setter Property="Foreground" Value="{StaticResource CoffeeWarmBrush}"/>
-                                                                        <Style.Triggers>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="Admin">
-                                                                                <Setter Property="Text" Value="مدير النظام (Admin)"/>
-                                                                                <Setter Property="Foreground" Value="#6A4C9C"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
-                                                                                <Setter Property="Text" Value="مدير النظام (Admin)"/>
-                                                                                <Setter Property="Foreground" Value="#6A4C9C"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="Waiter">
-                                                                                <Setter Property="Text" Value="جارسون (Waiter)"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="جارسون">
-                                                                                <Setter Property="Text" Value="جارسون (Waiter)"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                            <DataTrigger Binding="{Binding Role}" Value="جرسون">
-                                                                                <Setter Property="Text" Value="جارسون (Waiter)"/>
-                                                                                <Setter Property="Foreground" Value="#0077B6"/>
-                                                                            </DataTrigger>
-                                                                        </Style.Triggers>
-                                                                    </Style>
-                                                                </TextBlock.Style>
-                                                            </TextBlock>
-                                                        </StackPanel>
-                                                    </Border>
-                                                </DataTemplate>
-                                            </DataGridTemplateColumn.CellTemplate>
-                                        </DataGridTemplateColumn>
-
-                                        <DataGridTemplateColumn Header="إجراءات" Width="80">
-                                            <DataGridTemplateColumn.CellTemplate>
-                                                <DataTemplate>
-                                                    <Button Height="30" Width="36" Padding="0" Style="{StaticResource TouchButtonStyle}" Background="#E07A5F" ToolTip="حذف الموظف" Command="{Binding DataContext.DeleteUserCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}">
-                                                        <materialDesign:PackIcon Kind="DeleteOutline" Width="16" Height="16" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                                    </Button>
-                                                </DataTemplate>
-                                            </DataGridTemplateColumn.CellTemplate>
-                                        </DataGridTemplateColumn>
-                                    </DataGrid.Columns>
-                                </DataGrid>
-                                
-                                <!-- Add/Edit Employee Form -->
-                                <Border x:Name="EmployeeAccountsDetailsForm" Grid.Column="1" Grid.Row="0" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="15" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}" VerticalAlignment="Top">
-                                    <StackPanel>
-                                        <TextBlock Text="إضافة / تعديل موظف" FontSize="14" FontWeight="Bold" Margin="0,0,0,12" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        
-                                        <TextBlock Text="اسم الموظف:" FontSize="13" FontWeight="Bold" Margin="0,0,0,6" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        <TextBox Text="{Binding UserName, UpdateSourceTrigger=PropertyChanged}" Height="38" VerticalContentAlignment="Center" Margin="0,0,0,15"/>
-                                        
-                                        <TextBlock Text="رمز الدخول (PIN):" FontSize="13" FontWeight="Bold" Margin="0,0,0,6" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        <TextBox Text="{Binding UserPin, UpdateSourceTrigger=PropertyChanged}" Height="38" VerticalContentAlignment="Center" Margin="0,0,0,15"/>
-                                        
-                                        <TextBlock Text="الصلاحيات (النوع):" FontSize="13" FontWeight="Bold" Margin="0,0,0,6" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        <ComboBox SelectedValue="{Binding UserRole}" SelectedValuePath="Tag" Height="38" Margin="0,0,0,15">
-                                            <ComboBoxItem Content="كاشير (Cashier)" Tag="Cashier" IsSelected="True"/>
-                                            <ComboBoxItem Content="مدير النظام (Admin)" Tag="Admin"/>
-                                        </ComboBox>
-                                        
-                                        <Grid>
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="*"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Content="حفظ" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Command="{Binding SaveUserCommand}" Margin="0,0,4,0" Height="38"/>
-                                            <Button Grid.Column="1" Content="تفريغ" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeLightTanBrush}" Foreground="{StaticResource CoffeeDarkTextBrush}" Command="{Binding ClearUserFormCommand}" Margin="4,0,0,0" Height="38"/>
-                                        </Grid>
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <!-- ROW 1: EMPLOYEE ACCOUNTS & LOCAL PER-DEVICE PIN MANAGEMENT         -->
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="20" Margin="0,0,0,16" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                            <StackPanel x:Name="EmployeeAccountsGrid">
+                                <!-- Section Header -->
+                                <Grid Margin="0,0,0,14">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <Border Background="{StaticResource CoffeeDeepBrush}" CornerRadius="9" Width="36" Height="36" Margin="0,0,10,0">
+                                            <materialDesign:PackIcon Kind="AccountKeyOutline" Width="20" Height="20" Foreground="#F3D5B5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock Text="إدارة حسابات الموظفين ورموز الدخول (PIN)" FontSize="17" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                            <TextBlock Text="إضافة وتعديل حسابات المديرين والكاشيرين لهذا الجهاز" FontSize="11.5" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                                        </StackPanel>
                                     </StackPanel>
-                                </Border>
-                            </Grid>
-                        </Grid>
+                                    <Border Grid.Column="1" Background="#EDF7ED" BorderBrush="#B7DFB9" BorderThickness="1" CornerRadius="10" Padding="12,5" VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="LockOutline" Width="14" Height="14" Foreground="#1E5631" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                            <TextBlock Text="رموز الدخول محلية ومستقلة لكل جهاز" FontSize="11.5" FontWeight="Bold" Foreground="#1E5631" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
 
-                        <!-- Settings & Tools Column (Left side) -->
-                        <ScrollViewer x:Name="SettingsToolsColumn" Grid.Column="1" Grid.Row="0" VerticalScrollBarVisibility="Auto">
-                            <StackPanel Margin="0,0,10,0" VerticalAlignment="Top">
-                                <!-- Invoice & Multi-Printer Settings Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="18" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <Grid x:Name="EmployeeAccountsInnerGrid">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition x:Name="EmployeeAccountsInnerCol0" Width="*"/>
+                                        <ColumnDefinition x:Name="EmployeeAccountsInnerCol1" Width="350"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition x:Name="EmployeeAccountsInnerRow0" Height="Auto"/>
+                                        <RowDefinition x:Name="EmployeeAccountsInnerRow1" Height="0"/>
+                                    </Grid.RowDefinitions>
+
+                                    <!-- Modern Styled Employee List -->
+                                    <DataGrid x:Name="EmployeeAccountsListDataGrid" Grid.Column="0" Grid.Row="0" ItemsSource="{Binding Users}" SelectedItem="{Binding SelectedUser}"
+                                              AutoGenerateColumns="False" CanUserAddRows="False" IsReadOnly="True" SelectionMode="Single" SelectionUnit="FullRow"
+                                              HeadersVisibility="Column" Background="Transparent" BorderThickness="0" RowHeight="52" MaxHeight="290"
+                                              RowBackground="White" AlternatingRowBackground="#FCF9F5"
+                                              GridLinesVisibility="Horizontal" HorizontalGridLinesBrush="#EFE6DC"
+                                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,18,0">
+                                        <DataGrid.ColumnHeaderStyle>
+                                            <Style TargetType="DataGridColumnHeader">
+                                                <Setter Property="Background" Value="{StaticResource CoffeeCreamBrush}"/>
+                                                <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                                <Setter Property="FontFamily" Value="{StaticResource CairoFont}"/>
+                                                <Setter Property="FontWeight" Value="Bold"/>
+                                                <Setter Property="FontSize" Value="12.5"/>
+                                                <Setter Property="Padding" Value="12,10"/>
+                                                <Setter Property="BorderThickness" Value="0,0,0,1.5"/>
+                                                <Setter Property="BorderBrush" Value="{StaticResource CoffeeLightTanBrush}"/>
+                                                <Setter Property="HorizontalContentAlignment" Value="Right"/>
+                                            </Style>
+                                        </DataGrid.ColumnHeaderStyle>
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="اسم الموظف" Binding="{Binding Username}" Width="*">
+                                                <DataGridTextColumn.ElementStyle>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="VerticalAlignment" Value="Center"/>
+                                                        <Setter Property="Padding" Value="12,0"/>
+                                                        <Setter Property="FontWeight" Value="Bold"/>
+                                                        <Setter Property="FontSize" Value="13.5"/>
+                                                        <Setter Property="Foreground" Value="{StaticResource CoffeeDarkTextBrush}"/>
+                                                    </Style>
+                                                </DataGridTextColumn.ElementStyle>
+                                            </DataGridTextColumn>
+
+                                            <DataGridTextColumn Header="رمز الدخول (PIN)" Binding="{Binding Pin}" Width="155">
+                                                <DataGridTextColumn.ElementStyle>
+                                                    <Style TargetType="TextBlock">
+                                                        <Setter Property="VerticalAlignment" Value="Center"/>
+                                                        <Setter Property="HorizontalAlignment" Value="Center"/>
+                                                        <Setter Property="FontFamily" Value="Consolas"/>
+                                                        <Setter Property="FontWeight" Value="Bold"/>
+                                                        <Setter Property="FontSize" Value="13.5"/>
+                                                        <Setter Property="Foreground" Value="{StaticResource CoffeeDeepBrush}"/>
+                                                    </Style>
+                                                </DataGridTextColumn.ElementStyle>
+                                            </DataGridTextColumn>
+
+                                            <DataGridTemplateColumn Header="الصلاحيات" Width="195">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <Border CornerRadius="8" Padding="10,4" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                                            <Border.Style>
+                                                                <Style TargetType="Border">
+                                                                    <Setter Property="Background" Value="#158C6239"/>
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding Role}" Value="Admin">
+                                                                            <Setter Property="Background" Value="#206A4C9C"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
+                                                                            <Setter Property="Background" Value="#206A4C9C"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Role}" Value="Waiter">
+                                                                            <Setter Property="Background" Value="#200077B6"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Role}" Value="جارسون">
+                                                                            <Setter Property="Background" Value="#200077B6"/>
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding Role}" Value="جرسون">
+                                                                            <Setter Property="Background" Value="#200077B6"/>
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </Border.Style>
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                                <materialDesign:PackIcon Width="15" Height="15" Margin="0,0,5,0" VerticalAlignment="Center">
+                                                                    <materialDesign:PackIcon.Style>
+                                                                        <Style TargetType="materialDesign:PackIcon">
+                                                                            <Setter Property="Kind" Value="CashRegister"/>
+                                                                            <Setter Property="Foreground" Value="{StaticResource CoffeeWarmBrush}"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="Admin">
+                                                                                    <Setter Property="Kind" Value="ShieldCrownOutline"/>
+                                                                                    <Setter Property="Foreground" Value="#6A4C9C"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
+                                                                                    <Setter Property="Kind" Value="ShieldCrownOutline"/>
+                                                                                    <Setter Property="Foreground" Value="#6A4C9C"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="Waiter">
+                                                                                    <Setter Property="Kind" Value="HumanGreeting"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="جارسون">
+                                                                                    <Setter Property="Kind" Value="HumanGreeting"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="جرسون">
+                                                                                    <Setter Property="Kind" Value="HumanGreeting"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </materialDesign:PackIcon.Style>
+                                                                </materialDesign:PackIcon>
+                                                                <TextBlock FontSize="12" FontWeight="Bold" VerticalAlignment="Center">
+                                                                    <TextBlock.Style>
+                                                                        <Style TargetType="TextBlock">
+                                                                            <Setter Property="Text" Value="كاشير (Cashier)"/>
+                                                                            <Setter Property="Foreground" Value="{StaticResource CoffeeWarmBrush}"/>
+                                                                            <Style.Triggers>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="Admin">
+                                                                                    <Setter Property="Text" Value="مدير النظام (Admin)"/>
+                                                                                    <Setter Property="Foreground" Value="#6A4C9C"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="مدير النظام">
+                                                                                    <Setter Property="Text" Value="مدير النظام (Admin)"/>
+                                                                                    <Setter Property="Foreground" Value="#6A4C9C"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="Waiter">
+                                                                                    <Setter Property="Text" Value="موظف صالة (سابق)"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="جارسون">
+                                                                                    <Setter Property="Text" Value="موظف صالة (سابق)"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                                <DataTrigger Binding="{Binding Role}" Value="جرسون">
+                                                                                    <Setter Property="Text" Value="موظف صالة (سابق)"/>
+                                                                                    <Setter Property="Foreground" Value="#0077B6"/>
+                                                                                </DataTrigger>
+                                                                            </Style.Triggers>
+                                                                        </Style>
+                                                                    </TextBlock.Style>
+                                                                </TextBlock>
+                                                            </StackPanel>
+                                                        </Border>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+
+                                            <DataGridTemplateColumn Header="إجراءات" Width="85">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <Button Height="32" Width="38" Padding="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" ToolTip="حذف الموظف"
+                                                                Command="{Binding DataContext.DeleteUserCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}">
+                                                            <materialDesign:PackIcon Kind="DeleteOutline" Width="17" Height="17" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+
+                                    <!-- Sleek Add/Edit Employee Card -->
+                                    <Border x:Name="EmployeeAccountsDetailsForm" Grid.Column="1" Grid.Row="0" Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="16" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}" VerticalAlignment="Top">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12">
+                                                <materialDesign:PackIcon Kind="AccountPlusOutline" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="إضافة / تعديل موظف" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+
+                                            <TextBlock Text="اسم الموظف:" FontSize="12" FontWeight="Bold" Margin="0,0,0,4" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                            <TextBox Text="{Binding UserName, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,10"/>
+
+                                            <TextBlock Text="رمز الدخول (PIN):" FontSize="12" FontWeight="Bold" Margin="0,0,0,4" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                            <TextBox Text="{Binding UserPin, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,10"/>
+
+                                            <TextBlock Text="الصلاحيات (النوع):" FontSize="12" FontWeight="Bold" Margin="0,0,0,4" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                            <Border Background="White" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44" Margin="0,0,0,14">
+                                                <ComboBox SelectedValue="{Binding UserRole}" SelectedValuePath="Tag" Background="Transparent" BorderThickness="0" Height="42" Padding="10,4">
+                                                    <ComboBoxItem Content="كاشير (Cashier)" Tag="Cashier" IsSelected="True"/>
+                                                    <ComboBoxItem Content="مدير النظام (Admin)" Tag="Admin"/>
+                                                </ComboBox>
+                                            </Border>
+
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="10"/>
+                                                    <ColumnDefinition Width="*"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Command="{Binding SaveUserCommand}" Height="42">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <materialDesign:PackIcon Kind="ContentSaveOutline" Width="16" Height="16" Foreground="White" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="حفظ" FontSize="13" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                </Button>
+                                                <Button Grid.Column="2" Content="تفريغ" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeLightTanBrush}" Foreground="{StaticResource CoffeeDarkTextBrush}" Command="{Binding ClearUserFormCommand}" Height="42"/>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <!-- ROW 2: WIDE 2-COLUMN GRID (PRINTERS  |  OTA UPDATES + CLOUD SYNC)  -->
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <Grid x:Name="SettingsMiddleRowGrid" Margin="0,0,0,16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition x:Name="SettingsMidCol0" Width="1.15*"/>
+                                <ColumnDefinition x:Name="SettingsMidSpacer" Width="16"/>
+                                <ColumnDefinition x:Name="SettingsMidCol1" Width="0.85*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition x:Name="SettingsMidRow0" Height="Auto"/>
+                                <RowDefinition x:Name="SettingsMidRow1" Height="0"/>
+                            </Grid.RowDefinitions>
+
+                            <!-- RIGHT CARD: Printers Network (Spacious, Zero Clipping!) -->
+                            <Border x:Name="SettingsPrintersCard" Grid.Column="0" Grid.Row="0" Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="20" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="9" Width="36" Height="36" Margin="0,0,10,0">
+                                                <materialDesign:PackIcon Kind="PrinterSettings" Width="20" Height="20" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Text="شبكة وإعدادات الطابعات" FontSize="16" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                                <TextBlock Text="اختيار الطابعات الحرارية وفحص الطباعة الفورية" FontSize="11.5" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                        <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="36" Padding="14,0" Command="{Binding RefreshPrintersCommand}" ToolTip="فحص وتحديث قائمة كافة الطابعات المتصلة">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <materialDesign:PackIcon Kind="Refresh" Width="15" Height="15" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                <TextBlock Text="تحديث الطابعات" FontSize="12" Foreground="White" FontWeight="Bold"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </Grid>
+
+                                    <!-- 1. Main Cashier Printer -->
+                                    <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14,10" Margin="0,0,0,10" BorderBrush="#E5D8CC" BorderThickness="1">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                <materialDesign:PackIcon Kind="ReceiptTextOutline" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="طابعة الكاشير الرئيسية (الفواتير والحسابات):" FontSize="13" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="White" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="42" Margin="0,0,10,0">
+                                                    <ComboBox ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedPrinterName}" Background="Transparent" BorderThickness="0" Height="40" Padding="10,4"/>
+                                                </Border>
+                                                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="42" Padding="14,0" Command="{Binding TestPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة الكاشير">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <materialDesign:PackIcon Kind="PrinterCheck" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="فحص" FontSize="12" Foreground="White" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 2. Kitchen / Shisha Printer -->
+                                    <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14,10" Margin="0,0,0,10" BorderBrush="#E5D8CC" BorderThickness="1">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                <materialDesign:PackIcon Kind="ChefHat" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="طابعة المطبخ / المعسل (اختياري):" FontSize="13" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="White" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="42" Margin="0,0,10,0">
+                                                    <ComboBox ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedKitchenPrinterName}" Background="Transparent" BorderThickness="0" Height="40" Padding="10,4"/>
+                                                </Border>
+                                                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="42" Padding="14,0" Command="{Binding TestKitchenPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة المطبخ">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <materialDesign:PackIcon Kind="PrinterCheck" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="فحص" FontSize="12" Foreground="White" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 3. Bar / Drinks Printer -->
+                                    <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14,10" Margin="0,0,0,14" BorderBrush="#E5D8CC" BorderThickness="1">
+                                        <StackPanel>
+                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                                <materialDesign:PackIcon Kind="GlassCocktail" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="طابعة البار والمشروبات (اختياري):" FontSize="13" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <Border Grid.Column="0" Background="White" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="42" Margin="0,0,10,0">
+                                                    <ComboBox ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedBarPrinterName}" Background="Transparent" BorderThickness="0" Height="40" Padding="10,4"/>
+                                                </Border>
+                                                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="42" Padding="14,0" Command="{Binding TestBarPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة البار">
+                                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <materialDesign:PackIcon Kind="PrinterCheck" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="فحص" FontSize="12" Foreground="White" FontWeight="Bold"/>
+                                                    </StackPanel>
+                                                </Button>
+                                            </Grid>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- Print Options (Wrapped cleanly — never clips!) -->
+                                    <StackPanel Margin="2,0,2,14">
+                                        <CheckBox IsChecked="{Binding UseDirectPrinting}" Margin="0,0,0,8">
+                                            <TextBlock Text="طباعة مباشرة فائقة السرعة (ESC/POS مع دعم كامل للغة العربية)" FontSize="13" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox IsChecked="{Binding AutoPrintOnPayment}">
+                                            <TextBlock Text="طباعة الفاتورة تلقائياً فور إتمام الدفع" FontSize="13" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                    </StackPanel>
+
+                                    <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="44" Command="{Binding SavePrinterSettingsCommand}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="ContentSave" Width="18" Height="18" Margin="0,0,8,0" Foreground="White" VerticalAlignment="Center"/>
+                                            <TextBlock Text="حفظ إعدادات شبكة الطابعات" FontSize="13.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- LEFT COLUMN: OTA Updates + Cloud Sync (Clean, Zero Manual Key Box!) -->
+                            <StackPanel x:Name="SettingsToolsColumn" Grid.Column="2" Grid.Row="0">
+                                <!-- OTA System Auto-Update Card -->
+                                <Border Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="20" Margin="0,0,0,16" BorderBrush="{StaticResource CoffeeWarmBrush}" BorderThickness="1.5">
                                     <StackPanel>
-                                        <!-- Header -->
-                                        <Grid Margin="0,0,0,15">
+                                        <Grid Margin="0,0,0,10">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="PrinterSettings" Width="22" Height="22" Margin="0,0,6,0" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
-                                                <TextBlock Text="شبكة وإعدادات الطابعات" FontSize="16" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                                <Border Background="{StaticResource CoffeeDeepBrush}" CornerRadius="9" Width="36" Height="36" Margin="0,0,10,0">
+                                                    <materialDesign:PackIcon Kind="RocketLaunch" Width="19" Height="19" Foreground="#F3D5B5" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="تحديثات النظام التلقائية (OTA)" FontSize="15.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                                    <TextBlock Text="تحديث فوري وآمن بدون المساس بالفواتير" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                                                </StackPanel>
                                             </StackPanel>
-                                            <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="32" Padding="10,0" Command="{Binding RefreshPrintersCommand}" ToolTip="فحص وتحديث قائمة كافة الطابعات المتصلة">
+                                            <Border Grid.Column="1" Background="{StaticResource CoffeeDeepBrush}" CornerRadius="10" Padding="12,4" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding CurrentAppVersion}" FontSize="12" FontWeight="Bold" Foreground="#F3D5B5" FlowDirection="LeftToRight"/>
+                                            </Border>
+                                        </Grid>
+
+                                        <TextBlock Text="{Binding UpdateStatusMessage}" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}" TextWrapping="Wrap" Margin="0,0,0,12"/>
+
+                                        <!-- Release Notes Box -->
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="12" Margin="0,0,0,12"
+                                                BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1"
+                                                Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                            <StackPanel>
+                                                <TextBlock Text="ملاحظات الإصدار الجديد:" FontSize="12" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,4"/>
+                                                <TextBlock Text="{Binding UpdateReleaseNotes}" FontSize="12" Foreground="{StaticResource CoffeeDarkTextBrush}" TextWrapping="Wrap" MaxHeight="110"/>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Download Progress Bar -->
+                                        <StackPanel Margin="0,0,0,12" Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                            <ProgressBar Value="{Binding DownloadProgressPercent}" Minimum="0" Maximum="100" Height="10" Foreground="{StaticResource SuccessBrush}" Background="{StaticResource CoffeeLightTanBrush}"/>
+                                        </StackPanel>
+
+                                        <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="42" Padding="18,0" Margin="0,0,8,6"
+                                                    Command="{Binding CheckForUpdatesCommand}" IsEnabled="{Binding CanCheckForUpdates}">
                                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="Refresh" Width="14" Height="14" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="تحديث الطابعات" FontSize="11" Foreground="White" FontWeight="Bold"/>
+                                                    <materialDesign:PackIcon Kind="Update" Width="17" Height="17" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="البحث عن تحديثات" FontSize="13" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
                                                 </StackPanel>
                                             </Button>
-                                        </Grid>
-                                        
-                                        <!-- 1. Main Cashier Printer Box -->
-                                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="8" Padding="12,10" Margin="0,0,0,10" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                                    <materialDesign:PackIcon Kind="ReceiptTextOutline" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="طابعة الكاشير الرئيسية (الفواتير والحسابات):" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <ComboBox Grid.Column="0" ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedPrinterName}" Height="36" Margin="0,0,6,0" VerticalContentAlignment="Center"/>
-                                                    <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="36" Padding="10,0" Command="{Binding TestPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة الكاشير">
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <materialDesign:PackIcon Kind="PrinterCheck" Width="14" Height="14" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
-                                                            <TextBlock Text="فحص" FontSize="11" Foreground="White" FontWeight="Bold"/>
-                                                        </StackPanel>
-                                                    </Button>
-                                                </Grid>
-                                            </StackPanel>
-                                        </Border>
-                                        
-                                        <!-- 2. Kitchen / Shisha Printer Box -->
-                                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="8" Padding="12,10" Margin="0,0,0,10" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                                    <materialDesign:PackIcon Kind="ChefHat" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="طابعة المطبخ / المعسل (اختياري):" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <ComboBox Grid.Column="0" ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedKitchenPrinterName}" Height="36" Margin="0,0,6,0" VerticalContentAlignment="Center"/>
-                                                    <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="36" Padding="10,0" Command="{Binding TestKitchenPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة المطبخ">
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <materialDesign:PackIcon Kind="PrinterCheck" Width="14" Height="14" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
-                                                            <TextBlock Text="فحص" FontSize="11" Foreground="White" FontWeight="Bold"/>
-                                                        </StackPanel>
-                                                    </Button>
-                                                </Grid>
-                                            </StackPanel>
-                                        </Border>
 
-                                        <!-- 3. Bar / Drinks Printer Box -->
-                                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="8" Padding="12,10" Margin="0,0,0,12" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
-                                                    <materialDesign:PackIcon Kind="GlassCocktail" Width="16" Height="16" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,4,0" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="طابعة البار والمشروبات (اختياري):" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="42" Padding="18,0" Margin="0,0,8,6"
+                                                    Command="{Binding DownloadAndInstallUpdateCommand}" IsEnabled="{Binding CanStartInstall}"
+                                                    Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="CloudDownload" Width="17" Height="17" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="تنزيل وتثبيت التحديث الآن" FontSize="13" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
                                                 </StackPanel>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <ComboBox Grid.Column="0" ItemsSource="{Binding InstalledPrinters}" SelectedItem="{Binding SelectedBarPrinterName}" Height="36" Margin="0,0,6,0" VerticalContentAlignment="Center"/>
-                                                    <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="36" Padding="10,0" Command="{Binding TestBarPrinterCommand}" ToolTip="طباعة ورقة فحص لطابعة البار">
-                                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <materialDesign:PackIcon Kind="PrinterCheck" Width="14" Height="14" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
-                                                            <TextBlock Text="فحص" FontSize="11" Foreground="White" FontWeight="Bold"/>
-                                                        </StackPanel>
-                                                    </Button>
-                                                </Grid>
+                                            </Button>
+
+                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="42" Padding="14,0" Margin="0,0,0,6"
+                                                    Command="{Binding CancelUpdateDownloadCommand}"
+                                                    Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="Close" Width="16" Height="16" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="إلغاء" FontSize="12.5" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </WrapPanel>
+
+                                        <Border Background="#EDF7ED" CornerRadius="8" Padding="10,7" BorderBrush="#C8E6C9" BorderThickness="1">
+                                            <StackPanel Orientation="Horizontal">
+                                                <materialDesign:PackIcon Kind="ShieldCheckOutline" Width="16" Height="16" Foreground="#1E5631" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="آمن 100%: يتم أخذ نسخة احتياطية تلقائية وحفظ كافة الفواتير والمبيعات والإعدادات دون أي حذف." FontSize="11.5" Foreground="#1E5631" FontWeight="SemiBold" TextWrapping="Wrap"/>
                                             </StackPanel>
                                         </Border>
-
-                                        <!-- Options -->
-                                        <StackPanel Margin="2,0,2,15">
-                                            <CheckBox IsChecked="{Binding UseDirectPrinting}" Content="طباعة مباشرة فائقة السرعة (ESC/POS مع دعم كامل للغة العربية)" FontSize="12.5" FontWeight="Bold" Margin="0,0,0,8" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                            <CheckBox IsChecked="{Binding AutoPrintOnPayment}" Content="طباعة الفاتورة تلقائياً فور إتمام الدفع" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        </StackPanel>
-                                        
-                                        <!-- Save Button -->
-                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="40"
-                                                Command="{Binding SavePrinterSettingsCommand}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="ContentSave" Width="18" Height="18" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
-                                                <TextBlock Text="حفظ إعدادات شبكة الطابعات" FontSize="13" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Quick Cloud Menu Sync + Zero-Trust POS Security Key Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <!-- Unified Cloud Sync Card (Auto-Authenticated Zero-Trust — No Manual Key Box!) -->
+                                <Border Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="20" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
                                     <StackPanel>
                                         <Grid Margin="0,0,0,12">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                                    <materialDesign:PackIcon Kind="CloudSync" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="المزامنة السحابية الموحدة (ROMA Cloud — Zero-Trust)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                                <TextBlock Text="مزامنة البيانات والمنيو وكروت ROMA Club بتشفير وحماية كاملة" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
-                                            </StackPanel>
-                                            <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0"
-                                                    Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="مزامنة كافة البيانات مع السحابة الآن">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="CloudUpload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="مزامنة الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-                                        </Grid>
-
-                                        <Border Background="White" CornerRadius="10" Padding="12" BorderBrush="#D8C7B8" BorderThickness="1">
-                                            <StackPanel>
-                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
-                                                    <materialDesign:PackIcon Kind="ShieldLockOutline" Width="16" Height="16" Foreground="{StaticResource SuccessBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="مفتاح الربط الأمني للسحابة (POS Key)" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                                <TextBlock Text="{Binding PosApiSecretStatus}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SuccessBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
-                                                <Grid>
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="*"/>
-                                                        <ColumnDefinition Width="Auto"/>
-                                                    </Grid.ColumnDefinitions>
-                                                    <TextBox Grid.Column="0" Text="{Binding PosApiSecretInput, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40" Padding="10,4" Margin="0,0,8,0"
-                                                             FlowDirection="LeftToRight" ToolTip="الصق مفتاح roma_pos_... هنا لتوثيق هذا الجهاز (يُحفظ مشفراً بـ Windows DPAPI)"/>
-                                                    <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="40" Padding="14,0"
-                                                            Command="{Binding SaveAndVerifyPosSecretCommand}">
-                                                        <TextBlock Text="تفعيل وحفظ" FontSize="12" FontWeight="Bold" Foreground="White"/>
-                                                    </Button>
-                                                </Grid>
-                                            </StackPanel>
-                                        </Border>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- OTA System Auto-Update Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeWarmBrush}" BorderThickness="1.5">
-                                    <StackPanel>
-                                        <Grid Margin="0,0,0,8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="RocketLaunch" Width="20" Height="20" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
-                                                <TextBlock Text="تحديثات النظام التلقائية (OTA)" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="9" Width="36" Height="36" Margin="0,0,10,0">
+                                                    <materialDesign:PackIcon Kind="CloudSync" Width="20" Height="20" Foreground="{StaticResource CoffeeWarmBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                                </Border>
+                                                <StackPanel VerticalAlignment="Center">
+                                                    <TextBlock Text="المزامنة السحابية الموحدة (ROMA Cloud)" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                                    <TextBlock Text="مزامنة المبيعات والمنيو وكروت ROMA Club بين أجهزتك لحظياً" FontSize="11.5" Foreground="{StaticResource CoffeeWarmBrush}" TextWrapping="Wrap"/>
+                                                </StackPanel>
                                             </StackPanel>
-                                            <Border Grid.Column="1" Background="{StaticResource CoffeeDeepBrush}" CornerRadius="8" Padding="10,3" VerticalAlignment="Center">
-                                                <TextBlock Text="{Binding CurrentAppVersion}" FontSize="11.5" FontWeight="Bold" Foreground="White"/>
-                                            </Border>
                                         </Grid>
 
-                                        <TextBlock Text="{Binding UpdateStatusMessage}" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-
-                                        <!-- Release Notes Box (Visible when an update is available) -->
-                                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="8" Padding="10" Margin="0,0,0,10"
-                                                BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1"
-                                                Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                            <StackPanel>
-                                                <TextBlock Text="ملاحظات الإصدار الجديد:" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,4"/>
-                                                <TextBlock Text="{Binding UpdateReleaseNotes}" FontSize="11.5" Foreground="{StaticResource CoffeeDarkTextBrush}" TextWrapping="Wrap" MaxHeight="110"/>
+                                        <Border Background="#EDF7ED" BorderBrush="#B7DFB9" BorderThickness="1" CornerRadius="10" Padding="12,9" Margin="0,0,0,14">
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <materialDesign:PackIcon Kind="ShieldLockOutline" Width="18" Height="18" Foreground="#1E5631" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="اتصال سحابي مشفّر وموثّق تلقائياً (Zero-Trust مدمج في النظام)" FontSize="12" FontWeight="Bold" Foreground="#1E5631" TextWrapping="Wrap" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </Border>
 
-                                        <!-- Download Progress Bar -->
-                                        <StackPanel Margin="0,0,0,10" Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                            <ProgressBar Value="{Binding DownloadProgressPercent}" Minimum="0" Maximum="100" Height="10" Foreground="{StaticResource SuccessBrush}" Background="{StaticResource CoffeeLightTanBrush}"/>
-                                        </StackPanel>
-
-                                        <!-- Action Buttons -->
-                                        <WrapPanel Orientation="Horizontal">
-                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0" Margin="0,0,8,6"
-                                                    Command="{Binding CheckForUpdatesCommand}" IsEnabled="{Binding CanCheckForUpdates}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="Update" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="البحث عن تحديثات" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-
-                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="38" Padding="14,0" Margin="0,0,8,6"
-                                                    Command="{Binding DownloadAndInstallUpdateCommand}" IsEnabled="{Binding CanStartInstall}"
-                                                    Visibility="{Binding IsUpdateAvailable, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="CloudDownload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="تنزيل وتثبيت التحديث الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-
-                                            <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="38" Padding="12,0" Margin="0,0,0,6"
-                                                    Command="{Binding CancelUpdateDownloadCommand}"
-                                                    Visibility="{Binding IsDownloadingUpdate, Converter={StaticResource BooleanToVisibilityConverter}}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="Close" Width="16" Height="16" Margin="0,0,4,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="إلغاء" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-                                        </WrapPanel>
-
-                                        <TextBlock Text="🛡️ آمن 100%: يتم أخذ نسخة احتياطية تلقائية وحفظ كافة الفواتير والمبيعات والإعدادات دون أي حذف." FontSize="10.5" Foreground="#2D6A4F" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,4,0,0"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- System Sound and Performance Settings Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="18" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                    <StackPanel>
-                                        <TextBlock Text="إعدادات أصوات النظام والأداء" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" Margin="0,0,0,15"/>
-                                        
-                                        <CheckBox IsChecked="{Binding EnableSounds}" Content="تفعيل نغمات ومؤثرات النظام الصوتية" FontSize="12.5" FontWeight="Bold" Margin="0,0,0,10" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        
-                                        <CheckBox IsChecked="{Binding EnableHardwareAcceleration}" Content="تفعيل تسريع العتاد للرسوميات (GPU Acceleration)" FontSize="12.5" FontWeight="Bold" Margin="0,0,0,5" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        <TextBlock Text="ملاحظة: تفعيل تسريع العتاد يزيد من سلاسة واجهة المستخدم والتمرير بشكل كبير بالاعتماد على كرت الشاشة. قم بتعطيله فقط في حال حدوث وميض أو مشاكل توافق في الشاشة." Foreground="{StaticResource CoffeeWarmBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,15"/>
-                                        
-                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="38"
-                                                Command="{Binding SavePrinterSettingsCommand}">
+                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="42"
+                                                Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="مزامنة كافة البيانات مع السحابة الآن">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="ContentSave" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                <TextBlock Text="حفظ الإعدادات" FontSize="12" Foreground="White" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- Database Backup & Restore Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="18" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                    <StackPanel>
-                                        <TextBlock Text="النسخ الاحتياطي وصيانة النظام" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" Margin="0,0,0,15"/>
-                                        
-                                        <Grid Margin="0,0,0,15">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="*"/>
-                                            </Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Margin="0,0,4,0"
-                                                    Command="{Binding BackupDbCommand}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="DatabaseExport" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="نسخ احتياطي للبيانات" FontSize="12" Foreground="White" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-                                            <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="38" Margin="4,0,0,0"
-                                                    Command="{Binding RestoreDbCommand}">
-                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <materialDesign:PackIcon Kind="DatabaseImport" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                    <TextBlock Text="استعادة البيانات" FontSize="12" Foreground="White" VerticalAlignment="Center"/>
-                                                </StackPanel>
-                                            </Button>
-                                        </Grid>
-
-                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="38" Margin="0,0,0,15"
-                                                Command="{Binding InitializeDbCommand}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="DatabaseRefresh" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                <TextBlock Text="تهيئة وتصفير قاعدة البيانات" FontSize="12" Foreground="White" VerticalAlignment="Center"/>
-                                            </StackPanel>
-                                        </Button>
-
-                                        <TextBlock Text="ملاحظة: استعادة البيانات ستحل محل قاعدة البيانات بالكامل وسيتم إعادة تشغيل البرنامج." 
-                                                   Foreground="{StaticResource AlertBrush}" FontWeight="Bold" FontSize="11" TextAlignment="Center" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                </Border>
-
-                                <!-- Weather & Location Settings Card -->
-                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="18" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                    <StackPanel>
-                                        <TextBlock Text="إعدادات موقع الطقس" FontSize="16" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" HorizontalAlignment="Center" Margin="0,0,0,15"/>
-                                        
-                                        <TextBlock Text="المدينة:" FontSize="13" FontWeight="Bold" Margin="0,0,0,6" Foreground="{StaticResource CoffeeDeepBrush}"/>
-                                        <ComboBox ItemsSource="{Binding SupportedCities}" SelectedItem="{Binding SelectedCity}" Height="38" Margin="0,0,0,15" VerticalContentAlignment="Center"/>
-                                        
-                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="38"
-                                                Command="{Binding SaveWeatherSettingsCommand}">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="ContentSave" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                <TextBlock Text="حفظ موقع الطقس" FontSize="12" Foreground="White" VerticalAlignment="Center"/>
+                                                <materialDesign:PackIcon Kind="CloudUploadOutline" Width="18" Height="18" Margin="0,0,8,0" Foreground="White" VerticalAlignment="Center"/>
+                                                <TextBlock Text="مزامنة كافة البيانات مع السحابة الآن" FontSize="13" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
                                             </StackPanel>
                                         </Button>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>
-                        </ScrollViewer>
-                    </Grid>
+                        </Grid>
+
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <!-- ROW 3: 3-COLUMN UTILITY CARDS (AUDIO/GPU | WEATHER | BACKUP/DB)    -->
+                        <!-- ══════════════════════════════════════════════════════════════════ -->
+                        <Grid x:Name="SettingsBottomRowGrid">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="16"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Card 1: Audio & GPU Performance -->
+                            <Border Grid.Column="0" Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="18" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,14">
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" Width="34" Height="34" Margin="0,0,8,0">
+                                            <materialDesign:PackIcon Kind="Tune" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Text="أصوات النظام والأداء" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Row="1" Margin="0,0,0,14">
+                                        <CheckBox IsChecked="{Binding EnableSounds}" Margin="0,0,0,10">
+                                            <TextBlock Text="تفعيل نغمات ومؤثرات النظام الصوتية" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <CheckBox IsChecked="{Binding EnableHardwareAcceleration}" Margin="0,0,0,6">
+                                            <TextBlock Text="تفعيل تسريع العتاد للرسوميات (GPU Acceleration)" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" TextWrapping="Wrap"/>
+                                        </CheckBox>
+                                        <TextBlock Text="يزيد من سلاسة التمرير والواجهة بالاعتماد على كرت الشاشة. عطّله فقط عند حدوث وميض في الشاشة." Foreground="{StaticResource CoffeeWarmBrush}" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+
+                                    <Button Grid.Row="2" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="40" Command="{Binding SavePrinterSettingsCommand}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="ContentSaveOutline" Width="16" Height="16" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
+                                            <TextBlock Text="حفظ إعدادات الأداء" FontSize="12.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <!-- Card 2: Weather & Location -->
+                            <Border Grid.Column="2" Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="18" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,14">
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" Width="34" Height="34" Margin="0,0,8,0">
+                                            <materialDesign:PackIcon Kind="WeatherPartlyCloudy" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Text="إعدادات موقع الطقس" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Row="1" Margin="0,0,0,14">
+                                        <TextBlock Text="المدينة المعتمدة لعرض حالة الطقس في الشريط الجانبي:" FontSize="12" FontWeight="Bold" Margin="0,0,0,8" Foreground="{StaticResource CoffeeDeepBrush}" TextWrapping="Wrap"/>
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44">
+                                            <ComboBox ItemsSource="{Binding SupportedCities}" SelectedItem="{Binding SelectedCity}" Background="Transparent" BorderThickness="0" Height="42" Padding="10,4"/>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <Button Grid.Row="2" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="40" Command="{Binding SaveWeatherSettingsCommand}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="MapMarkerCheckOutline" Width="16" Height="16" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
+                                            <TextBlock Text="حفظ موقع الطقس" FontSize="12.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+
+                            <!-- Card 3: Database Backup, Restore & Reset -->
+                            <Border Grid.Column="4" Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="18" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="*"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+
+                                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,14">
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" Width="34" Height="34" Margin="0,0,8,0">
+                                            <materialDesign:PackIcon Kind="DatabaseCogOutline" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Text="النسخ الاحتياطي وصيانة النظام" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Row="1" Margin="0,0,0,12">
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="40" Command="{Binding BackupDbCommand}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="DatabaseExport" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="نسخ احتياطي" FontSize="12" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <Button Grid.Column="2" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="40" Command="{Binding RestoreDbCommand}">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="DatabaseImport" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="استعادة نسخة" FontSize="12" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+
+                                        <TextBlock Text="ملاحظة: استعادة نسخة احتياطية تستبدل قاعدة البيانات المحلية وتعيد تشغيل البرنامج." Foreground="{StaticResource CoffeeWarmBrush}" FontSize="11" TextWrapping="Wrap"/>
+                                    </StackPanel>
+
+                                    <Button Grid.Row="2" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="40" Command="{Binding InitializeDbCommand}">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <materialDesign:PackIcon Kind="DatabaseRefresh" Width="16" Height="16" Margin="0,0,6,0" Foreground="White" VerticalAlignment="Center"/>
+                                            <TextBlock Text="تهيئة وتصفير قاعدة البيانات" FontSize="12.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </Grid>
+
+                    </StackPanel>
                 </ScrollViewer>
             </TabItem>
 

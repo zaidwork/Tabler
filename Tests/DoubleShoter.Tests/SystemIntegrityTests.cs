@@ -1282,6 +1282,11 @@ namespace DoubleShoter.Tests
             string loyaltyXaml = File.ReadAllText(Path.Combine(viewsDir, "LoyaltyView.xaml"));
             var crampedTextBoxRegex = new System.Text.RegularExpressions.Regex(@"<TextBox\b[^>]*\bHeight=""(3[0-9]|4[0-2])""");
             Assert.False(crampedTextBoxRegex.IsMatch(loyaltyXaml), "Found cramped TextBox Height (<44px) in LoyaltyView.xaml that clips Cairo Arabic text!");
+
+            // Ensure AdminView Settings tab removed manual POS Key input (auto-embedded at build time) and avoids cramped 38px user inputs
+            string adminXaml = File.ReadAllText(Path.Combine(viewsDir, "AdminView.xaml"));
+            Assert.DoesNotContain("PosApiSecretInput", adminXaml, StringComparison.Ordinal);
+            Assert.DoesNotContain("Text=\"{Binding UserPin, UpdateSourceTrigger=PropertyChanged}\" Height=\"38\"", adminXaml, StringComparison.Ordinal);
         }
 
         [Fact]
