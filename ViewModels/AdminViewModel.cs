@@ -173,10 +173,12 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty] private bool _enableSounds = true;
         [ObservableProperty] private bool _enableHardwareAcceleration = true;
 
-        // Supabase Cloud Sync & Garson Settings
+        // Supabase Cloud Sync & Zero-Trust POS Key Settings
         [ObservableProperty] private string _supabaseUrl = string.Empty;
         [ObservableProperty] private string _supabaseAnonKey = string.Empty;
         [ObservableProperty] private bool _autoCloudSync = true;
+        [ObservableProperty] private string _posApiSecretInput = string.Empty;
+        [ObservableProperty] private string _posApiSecretStatus = string.Empty;
 
 
         // Receipt Customizer Observable Properties
@@ -471,6 +473,10 @@ namespace DoubleShoter.ViewModels
             SupabaseUrl = SettingsHelper.Current.SupabaseUrl;
             SupabaseAnonKey = SettingsHelper.Current.SupabaseAnonKey;
             AutoCloudSync = SettingsHelper.Current.AutoCloudSync;
+            PosApiSecretInput = string.Empty;
+            PosApiSecretStatus = SettingsHelper.HasPosApiSecret()
+                ? "مفعّل ومحمي بتشفير Windows DPAPI (اتصال Zero-Trust جاهز)"
+                : "غير مفعّل بعد — الصق مفتاح الربط الأمني للسحابة (POS Key) واضغط تفعيل";
 
             
             SelectedCity = SettingsHelper.Current.SelectedCity;
@@ -1038,6 +1044,33 @@ namespace DoubleShoter.ViewModels
             SettingsHelper.Save();
             _ = Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
             ToastManager.ShowSuccess("تم حفظ إعدادات الطابعات والربط السحابي بنجاح.", "إعدادات النظام");
+        }
+
+        [RelayCommand]
+        private async Task SaveAndVerifyPosSecret()
+        {
+            string candidate = PosApiSecretInput?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                ToastManager.ShowWarning("يرجى لصق مفتاح الربط الأمني للسحابة (POS Key) أولاً.", "أمان السحابة");
+                return;
+            }
+
+            PosApiSecretStatus = "جاري التحقق من المفتاح مع السحابة...";
+            var (ok, msg) = await Services.LoyaltyService.Instance.VerifyPosSecretAsync(candidate);
+            if (!ok)
+            {
+                PosApiSecretStatus = msg;
+                ToastManager.ShowWarning(msg, "أمان السحابة");
+                return;
+            }
+
+            SettingsHelper.SetPosApiSecret(candidate);
+            PosApiSecretInput = string.Empty;
+            PosApiSecretStatus = "مفعّل ومحمي بتشفير Windows DPAPI (اتصال Zero-Trust موثّق)";
+            _ = Services.LoyaltyService.Instance.WarmCacheAsync();
+            _ = Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
+            ToastManager.ShowSuccess(msg, "أمان السحابة");
         }
 
         [RelayCommand]

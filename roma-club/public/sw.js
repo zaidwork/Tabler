@@ -1,5 +1,5 @@
-// ROMA Club Customer PWA Service Worker v4.0 (Offline Shell + Real Web Push)
-const CACHE_NAME = 'roma-club-v4.0';
+// ROMA Club Customer PWA Service Worker v4.2 (Offline Barcode Card + Real Web Push + Live Refresh)
+const CACHE_NAME = 'roma-club-v4.2';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.png', '/logo.png'];
 
 self.addEventListener('install', (event) => {
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Real Web Push Handler (delivers notifications even when screen is locked!)
+// Real Web Push Handler (delivers notifications even when screen is locked + notifies open app to refresh!)
 self.addEventListener('push', (event) => {
   let data = {
     title: 'ROMA Cafe ☕',
@@ -64,16 +64,23 @@ self.addEventListener('push', (event) => {
   }
 
   event.waitUntil(
-    self.registration.showNotification(data.title, {
-      body: data.body,
-      icon: data.icon || '/icon.png',
-      badge: data.badge || '/icon.png',
-      tag: data.tag || 'roma-club',
-      dir: 'rtl',
-      lang: 'ar',
-      vibrate: [150, 80, 150],
-      data: { url: data.url || '/' },
-    })
+    Promise.all([
+      self.registration.showNotification(data.title, {
+        body: data.body,
+        icon: data.icon || '/icon.png',
+        badge: data.badge || '/icon.png',
+        tag: data.tag || 'roma-club',
+        dir: 'rtl',
+        lang: 'ar',
+        vibrate: [150, 80, 150],
+        data: { url: data.url || '/' },
+      }),
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+        for (const client of clients) {
+          client.postMessage({ type: 'ROMA_PUSH_RECEIVED', payload: data });
+        }
+      }),
+    ])
   );
 });
 
@@ -85,6 +92,7 @@ self.addEventListener('notificationclick', (event) => {
       for (const client of clients) {
         if ('focus' in client) {
           client.focus();
+          client.postMessage({ type: 'ROMA_PUSH_RECEIVED' });
           return;
         }
       }

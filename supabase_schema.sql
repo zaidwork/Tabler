@@ -112,12 +112,16 @@ BEGIN
 END;
 $$;
 
+-- Zero-Trust Lockdown (v4.2.0):
+-- roma_sync_domains & push_pos_domain are STRICTLY inaccessible to anon/authenticated keys!
 REVOKE ALL ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) TO service_role;
 
 ALTER TABLE public.roma_sync_domains ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "roma_sync_domains_select" ON public.roma_sync_domains;
-CREATE POLICY "roma_sync_domains_select" ON public.roma_sync_domains FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "roma_sync_domains_insert" ON public.roma_sync_domains;
+DROP POLICY IF EXISTS "roma_sync_domains_update" ON public.roma_sync_domains;
 
 INSERT INTO public.roma_sync_domains (domain, revision, payload, updated_by_device)
 VALUES
@@ -965,7 +969,7 @@ BEGIN
 END;
 $$;
 
--- Grant execute strictly to anon & authenticated
+-- Public Customer Self-Service RPCs (strictly scoped to the customer's own bcrypt password or SHA-256 session token)
 REVOKE ALL ON FUNCTION public.register_roma_customer(TEXT, TEXT, TEXT, DATE) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.register_roma_customer(TEXT, TEXT, TEXT, DATE) TO anon, authenticated;
 
@@ -984,20 +988,25 @@ GRANT EXECUTE ON FUNCTION public.save_roma_push_subscription(TEXT, TEXT, TEXT, T
 REVOKE ALL ON FUNCTION public.mark_roma_notifications_read(TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.mark_roma_notifications_read(TEXT) TO anon, authenticated;
 
+-- POS / Admin Privileged RPCs — STRICTLY REVOKED from anon & authenticated (service_role / roma-pos-api ONLY!)
 REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) TO service_role;
 
 REVOKE ALL ON FUNCTION public.issue_birthday_rewards_today() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.issue_birthday_rewards_today() TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.issue_birthday_rewards_today() FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.issue_birthday_rewards_today() TO service_role;
 
 -- ==============================================================================
--- 6. LEAST-PRIVILEGE ROW LEVEL SECURITY (RLS)
+-- 6. ZERO-TRUST ROW LEVEL SECURITY (RLS) — ZERO OPEN ANON POLICIES ON ALL TABLES!
 -- ==============================================================================
 ALTER TABLE public.roma_loyalty_settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.roma_customers ENABLE ROW LEVEL SECURITY;
@@ -1009,43 +1018,20 @@ ALTER TABLE public.roma_loyalty_transactions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.roma_loyalty_notifications ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.roma_push_subscriptions ENABLE ROW LEVEL SECURITY;
 
--- Locked tables (ZERO anon policies):
---   roma_customer_auth, roma_customer_sessions, roma_customer_login_attempts, roma_push_subscriptions
-
--- Settings: readable and updatable row 1 only
+-- Drop EVERY legacy anon/authenticated policy across all tables!
+-- Public browsers holding the anon key in roma-club/dist CANNOT read or mutate ANY table directly.
 DROP POLICY IF EXISTS "roma_loyalty_settings_select" ON public.roma_loyalty_settings;
-CREATE POLICY "roma_loyalty_settings_select" ON public.roma_loyalty_settings FOR SELECT TO anon, authenticated USING (id = 1);
 DROP POLICY IF EXISTS "roma_loyalty_settings_update" ON public.roma_loyalty_settings;
-CREATE POLICY "roma_loyalty_settings_update" ON public.roma_loyalty_settings FOR UPDATE TO anon, authenticated USING (id = 1) WITH CHECK (id = 1);
-
--- Customers: POS CRM read & profile update (no direct hard DELETE; password_hash is in locked roma_customer_auth!)
 DROP POLICY IF EXISTS "roma_customers_select" ON public.roma_customers;
-CREATE POLICY "roma_customers_select" ON public.roma_customers FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "roma_customers_update" ON public.roma_customers;
-CREATE POLICY "roma_customers_update" ON public.roma_customers FOR UPDATE TO anon, authenticated USING (true)
-    WITH CHECK (points >= 0 AND stamps >= 0 AND auto_discount_value >= 0 AND (auto_discount_type <> 'Percent' OR auto_discount_value <= 100));
-
--- Rewards: POS CRM full management for manual gifts & status updates
 DROP POLICY IF EXISTS "roma_customer_rewards_select" ON public.roma_customer_rewards;
-CREATE POLICY "roma_customer_rewards_select" ON public.roma_customer_rewards FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "roma_customer_rewards_insert" ON public.roma_customer_rewards;
-CREATE POLICY "roma_customer_rewards_insert" ON public.roma_customer_rewards FOR INSERT TO anon, authenticated WITH CHECK (reward_value >= 0);
 DROP POLICY IF EXISTS "roma_customer_rewards_update" ON public.roma_customer_rewards;
-CREATE POLICY "roma_customer_rewards_update" ON public.roma_customer_rewards FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (reward_value >= 0);
 DROP POLICY IF EXISTS "roma_customer_rewards_delete" ON public.roma_customer_rewards;
-CREATE POLICY "roma_customer_rewards_delete" ON public.roma_customer_rewards FOR DELETE TO anon, authenticated USING (true);
-
--- Transactions: Append-Only ledger (SELECT + INSERT only)
 DROP POLICY IF EXISTS "roma_loyalty_tx_select" ON public.roma_loyalty_transactions;
-CREATE POLICY "roma_loyalty_tx_select" ON public.roma_loyalty_transactions FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "roma_loyalty_tx_insert" ON public.roma_loyalty_transactions;
-CREATE POLICY "roma_loyalty_tx_insert" ON public.roma_loyalty_transactions FOR INSERT TO anon, authenticated WITH CHECK (true);
-
--- Notifications: POS CRM read & send (no hard delete)
 DROP POLICY IF EXISTS "roma_loyalty_notif_select" ON public.roma_loyalty_notifications;
-CREATE POLICY "roma_loyalty_notif_select" ON public.roma_loyalty_notifications FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "roma_loyalty_notif_insert" ON public.roma_loyalty_notifications;
-CREATE POLICY "roma_loyalty_notif_insert" ON public.roma_loyalty_notifications FOR INSERT TO anon, authenticated WITH CHECK (true);
 
 -- ==============================================================================
 -- 7. REALTIME PUBLICATION & INITIAL SEED

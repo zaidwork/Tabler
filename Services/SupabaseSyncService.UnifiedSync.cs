@@ -116,7 +116,7 @@ namespace DoubleShoter.Services
                 string myDeviceId = DatabaseHelper.GetOrCreateSyncDeviceId();
                 bool hasLocalBusinessData = DatabaseHelper.HasLocalBusinessData();
 
-                using var metaReq = CreateRequest(HttpMethod.Get, "roma_sync_domains?select=domain,revision,updated_by_device");
+                using var metaReq = CreatePosGatewayRequest(new { action = "sync_meta" });
                 using var metaRes = await _http.SendAsync(metaReq, ct).ConfigureAwait(false);
                 if (!metaRes.IsSuccessStatusCode)
                 {
@@ -128,9 +128,9 @@ namespace DoubleShoter.Services
 
                 using (var doc = JsonDocument.Parse(metaJson))
                 {
-                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
+                    if (doc.RootElement.TryGetProperty("domains", out var domainsArr) && domainsArr.ValueKind == JsonValueKind.Array)
                     {
-                        foreach (var row in doc.RootElement.EnumerateArray())
+                        foreach (var row in domainsArr.EnumerateArray())
                         {
                             string dom = row.TryGetProperty("domain", out var dp) ? (dp.GetString() ?? "") : "";
                             long rev = row.TryGetProperty("revision", out var rp) && rp.TryGetInt64(out long rv) ? rv : 0;
@@ -217,20 +217,20 @@ namespace DoubleShoter.Services
 
         private async Task<(long Revision, string PayloadJson)?> FetchSingleDomainPayloadAsync(string domain, CancellationToken ct)
         {
-            using var req = CreateRequest(HttpMethod.Get, $"roma_sync_domains?domain=eq.{Uri.EscapeDataString(domain)}&select=revision,payload");
+            using var req = CreatePosGatewayRequest(new { action = "sync_fetch", domain });
             using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
             if (!res.IsSuccessStatusCode) return null;
 
             string body = await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(body);
-            if (doc.RootElement.ValueKind != JsonValueKind.Array || doc.RootElement.GetArrayLength() == 0)
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("found", out var fp) || fp.ValueKind != JsonValueKind.True)
             {
                 return null;
             }
 
-            var row = doc.RootElement[0];
-            long rev = row.TryGetProperty("revision", out var rp) && rp.TryGetInt64(out long r) ? r : 0;
-            string payloadJson = row.TryGetProperty("payload", out var pp) ? pp.GetRawText() : "{}";
+            long rev = root.TryGetProperty("revision", out var rp) && rp.TryGetInt64(out long r) ? r : 0;
+            string payloadJson = root.TryGetProperty("payload", out var pp) ? pp.GetRawText() : "{}";
             return (rev, payloadJson);
         }
 
@@ -243,13 +243,14 @@ namespace DoubleShoter.Services
 
                 var rpcBody = new
                 {
-                    p_domain = domain,
-                    p_expected_rev = expectedRev,
-                    p_device_id = myDeviceId,
-                    p_payload = payloadDoc.RootElement
+                    action = "sync_push",
+                    domain,
+                    expected_rev = expectedRev,
+                    device_id = myDeviceId,
+                    payload = payloadDoc.RootElement
                 };
 
-                using var req = CreateRequest(HttpMethod.Post, "rpc/push_pos_domain", rpcBody);
+                using var req = CreatePosGatewayRequest(rpcBody);
                 using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
                 if (!res.IsSuccessStatusCode) return false;
 

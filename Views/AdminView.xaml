@@ -1182,28 +1182,52 @@
                                     </StackPanel>
                                 </Border>
 
-                                <!-- Quick Cloud Menu Sync Card -->
+                                <!-- Quick Cloud Menu Sync + Zero-Trust POS Security Key Card -->
                                 <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,15" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                        </Grid.ColumnDefinitions>
-                                        <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                            <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
-                                                <materialDesign:PackIcon Kind="CloudSync" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                                <TextBlock Text="المزامنة السحابية الموحدة (ROMA Cloud)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                    <StackPanel>
+                                        <Grid Margin="0,0,0,12">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
+                                                    <materialDesign:PackIcon Kind="CloudSync" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="المزامنة السحابية الموحدة (ROMA Cloud — Zero-Trust)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                                <TextBlock Text="مزامنة البيانات والمنيو وكروت ROMA Club بتشفير وحماية كاملة" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
                                             </StackPanel>
-                                            <TextBlock Text="مزامنة البيانات والمنيو مع السحابة وكافة أجهزة الكاشير لحظياً" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
-                                        </StackPanel>
-                                        <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0"
-                                                Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="مزامنة كافة البيانات مع السحابة الآن">
-                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <materialDesign:PackIcon Kind="CloudUpload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
-                                                <TextBlock Text="مزامنة الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0"
+                                                    Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="مزامنة كافة البيانات مع السحابة الآن">
+                                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <materialDesign:PackIcon Kind="CloudUpload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="مزامنة الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </Grid>
+
+                                        <Border Background="White" CornerRadius="10" Padding="12" BorderBrush="#D8C7B8" BorderThickness="1">
+                                            <StackPanel>
+                                                <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+                                                    <materialDesign:PackIcon Kind="ShieldLockOutline" Width="16" Height="16" Foreground="{StaticResource SuccessBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
+                                                    <TextBlock Text="مفتاح الربط الأمني للسحابة (POS Key)" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                                </StackPanel>
+                                                <TextBlock Text="{Binding PosApiSecretStatus}" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource SuccessBrush}" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBox Grid.Column="0" Text="{Binding PosApiSecretInput, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40" Padding="10,4" Margin="0,0,8,0"
+                                                             FlowDirection="LeftToRight" ToolTip="الصق مفتاح roma_pos_... هنا لتوثيق هذا الجهاز (يُحفظ مشفراً بـ Windows DPAPI)"/>
+                                                    <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="40" Padding="14,0"
+                                                            Command="{Binding SaveAndVerifyPosSecretCommand}">
+                                                        <TextBlock Text="تفعيل وحفظ" FontSize="12" FontWeight="Bold" Foreground="White"/>
+                                                    </Button>
+                                                </Grid>
                                             </StackPanel>
-                                        </Button>
-                                    </Grid>
+                                        </Border>
+                                    </StackPanel>
                                 </Border>
 
                                 <!-- OTA System Auto-Update Card -->

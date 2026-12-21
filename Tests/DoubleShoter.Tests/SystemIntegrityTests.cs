@@ -1283,5 +1283,65 @@ namespace DoubleShoter.Tests
             var crampedTextBoxRegex = new System.Text.RegularExpressions.Regex(@"<TextBox\b[^>]*\bHeight=""(3[0-9]|4[0-2])""");
             Assert.False(crampedTextBoxRegex.IsMatch(loyaltyXaml), "Found cramped TextBox Height (<44px) in LoyaltyView.xaml that clips Cairo Arabic text!");
         }
+
+        [Fact]
+        public void SettingsHelper_ProtectsPosApiSecretWithDpapi_AndHandlesCorruptInputSafely()
+        {
+            const string sampleSecret = "roma_pos_test_secret_0123456789abcdef";
+            string cipher = DoubleShoter.Helpers.SettingsHelper.ProtectSecretForCurrentUser(sampleSecret);
+
+            Assert.False(string.IsNullOrWhiteSpace(cipher));
+            Assert.NotEqual(sampleSecret, cipher);
+            Assert.DoesNotContain("roma_pos_", cipher, StringComparison.OrdinalIgnoreCase);
+
+            string decrypted = DoubleShoter.Helpers.SettingsHelper.UnprotectSecretForCurrentUser(cipher);
+            Assert.Equal(sampleSecret, decrypted);
+
+            // Corrupt/tampered ciphertext must fail safely without throwing
+            Assert.Equal(string.Empty, DoubleShoter.Helpers.SettingsHelper.UnprotectSecretForCurrentUser("not-valid-base64!!!"));
+            Assert.Equal(string.Empty, DoubleShoter.Helpers.SettingsHelper.UnprotectSecretForCurrentUser(string.Empty));
+        }
+
+        [Fact]
+        public void LoyaltyFastScanCache_ReturnsInstantMatchByCardCodeOrPhone_AndScannerSignalsCompleteCode()
+        {
+            DoubleShoter.Services.LoyaltyService.Instance.ClearCache();
+            var customer = new DoubleShoter.Models.LoyaltyCustomer
+            {
+                Id = 777,
+                CardCode = "RM-808087",
+                FullName = "زيد بشار",
+                Phone = "0598776026",
+                Points = 49,
+                AutoDiscountType = "Percent",
+                AutoDiscountValue = 15
+            };
+            DoubleShoter.Services.LoyaltyService.Instance.UpsertCustomerCache(customer, new DoubleShoter.Models.LoyaltySettings { PointsTarget = 100 });
+
+            // Instant hit by English card code, Arabic-shifted scan, or phone number
+            var hitCard = DoubleShoter.Services.LoyaltyService.Instance.TryGetCachedScanDetail("ٌ’-808087");
+            Assert.NotNull(hitCard);
+            Assert.Equal("زيد بشار", hitCard!.Customer.FullName);
+            Assert.Equal(15, hitCard.Customer.AutoDiscountValue);
+
+            var hitPhone = DoubleShoter.Services.LoyaltyService.Instance.TryGetCachedScanDetail("0598-776-026");
+            Assert.NotNull(hitPhone);
+            Assert.Equal(777, hitPhone!.Customer.Id);
+
+            // DualChannelBarcodeScanner reports HasCompleteExplicitCardCode as soon as 9-char RM-XXXXXX arrives (enables 55ms ultra-fast flush!)
+            var scanner = new DoubleShoter.Helpers.DualChannelBarcodeScanner();
+            long t = 1000;
+            foreach (char ch in "RM-8080")
+            {
+                scanner.FeedTextInput(ch.ToString(), t);
+                t += 15;
+            }
+            Assert.False(scanner.HasCompleteExplicitCardCode); // only 4 digits so far
+            scanner.FeedTextInput("8", t); t += 15;
+            scanner.FeedTextInput("7", t);
+            Assert.True(scanner.HasCompleteExplicitCardCode);  // complete 6-digit RM-808087 ready for 55ms instant flush!
+
+            DoubleShoter.Services.LoyaltyService.Instance.ClearCache();
+        }
     }
 }

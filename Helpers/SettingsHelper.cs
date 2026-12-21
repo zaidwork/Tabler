@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 
 namespace DoubleShoter.Helpers
@@ -16,9 +18,11 @@ namespace DoubleShoter.Helpers
         public bool EnableSounds { get; set; } = false;
         public bool EnableHardwareAcceleration { get; set; } = true;
 
-        // Supabase Cloud Sync & Garson Settings
+        // Supabase Cloud Sync & ROMA Club Zero-Trust Settings
         public string SupabaseUrl { get; set; } = "https://vexzurqeefkesndgpvyz.supabase.co";
         public string SupabaseAnonKey { get; set; } = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZleHp1cnFlZWZrZXNuZGdwdnl6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ1MzMwMjMsImV4cCI6MjExMDEwOTAyM30.z1iy8uPrJsjNqD8gtEv30brj_xwCgh4Jo9lHsH8Zff4";
+        // DPAPI-encrypted (Windows CurrentUser) Zero-Trust POS API Secret — NEVER stored in plaintext or GitHub!
+        public string PosApiSecretProtected { get; set; } = string.Empty;
         public bool AutoCloudSync { get; set; } = true;
 
         // Receipt Branding & Texts
@@ -70,6 +74,7 @@ namespace DoubleShoter.Helpers
         private static readonly object _settingsLock = new();
         private static string SettingsPath => AppPaths.SettingsPath;
         private static AppSettings _current = new();
+        private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("ROMA_CAFE_POS_ZERO_TRUST_V42");
 
         public static AppSettings Current
         {
@@ -80,6 +85,166 @@ namespace DoubleShoter.Helpers
         static SettingsHelper()
         {
             Load();
+        }
+
+        // =========================================================================
+        // WINDOWS DPAPI SECRET PROTECTION (Zero NuGet Dependencies!)
+        // =========================================================================
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct DATA_BLOB
+        {
+            public int cbData;
+            public IntPtr pbData;
+        }
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptProtectData(
+            ref DATA_BLOB pDataIn,
+            string? szDataDescr,
+            ref DATA_BLOB pOptionalEntropy,
+            IntPtr pvReserved,
+            IntPtr pPromptStruct,
+            int dwFlags,
+            ref DATA_BLOB pDataOut);
+
+        [DllImport("crypt32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CryptUnprotectData(
+            ref DATA_BLOB pDataIn,
+            IntPtr ppszDataDescr,
+            ref DATA_BLOB pOptionalEntropy,
+            IntPtr pvReserved,
+            IntPtr pPromptStruct,
+            int dwFlags,
+            ref DATA_BLOB pDataOut);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr LocalFree(IntPtr hMem);
+
+        public static string ProtectSecretForCurrentUser(string? plainSecret)
+        {
+            if (string.IsNullOrWhiteSpace(plainSecret)) return string.Empty;
+
+            byte[] plainBytes = Encoding.UTF8.GetBytes(plainSecret.Trim());
+            DATA_BLOB inBlob = default;
+            DATA_BLOB entropyBlob = default;
+            DATA_BLOB outBlob = default;
+
+            try
+            {
+                inBlob.pbData = Marshal.AllocHGlobal(plainBytes.Length);
+                inBlob.cbData = plainBytes.Length;
+                Marshal.Copy(plainBytes, 0, inBlob.pbData, plainBytes.Length);
+
+                entropyBlob.pbData = Marshal.AllocHGlobal(DpapiEntropy.Length);
+                entropyBlob.cbData = DpapiEntropy.Length;
+                Marshal.Copy(DpapiEntropy, 0, entropyBlob.pbData, DpapiEntropy.Length);
+
+                const int CRYPTPROTECT_UI_FORBIDDEN = 0x1;
+                if (!CryptProtectData(ref inBlob, "ROMA POS Secret", ref entropyBlob, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, ref outBlob))
+                {
+                    return string.Empty;
+                }
+
+                byte[] cipherBytes = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, cipherBytes, 0, outBlob.cbData);
+                return Convert.ToBase64String(cipherBytes);
+            }
+            catch
+            {
+                return string.Empty;
+            }
+            finally
+            {
+                Array.Clear(plainBytes, 0, plainBytes.Length);
+                if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+                if (entropyBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entropyBlob.pbData);
+                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            }
+        }
+
+        public static string UnprotectSecretForCurrentUser(string? protectedBase64)
+        {
+            if (string.IsNullOrWhiteSpace(protectedBase64)) return string.Empty;
+
+            byte[] cipherBytes;
+            try
+            {
+                cipherBytes = Convert.FromBase64String(protectedBase64.Trim());
+                if (cipherBytes.Length == 0) return string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+
+            DATA_BLOB inBlob = default;
+            DATA_BLOB entropyBlob = default;
+            DATA_BLOB outBlob = default;
+
+            try
+            {
+                inBlob.pbData = Marshal.AllocHGlobal(cipherBytes.Length);
+                inBlob.cbData = cipherBytes.Length;
+                Marshal.Copy(cipherBytes, 0, inBlob.pbData, cipherBytes.Length);
+
+                entropyBlob.pbData = Marshal.AllocHGlobal(DpapiEntropy.Length);
+                entropyBlob.cbData = DpapiEntropy.Length;
+                Marshal.Copy(DpapiEntropy, 0, entropyBlob.pbData, DpapiEntropy.Length);
+
+                const int CRYPTPROTECT_UI_FORBIDDEN = 0x1;
+                if (!CryptUnprotectData(ref inBlob, IntPtr.Zero, ref entropyBlob, IntPtr.Zero, IntPtr.Zero, CRYPTPROTECT_UI_FORBIDDEN, ref outBlob))
+                {
+                    return string.Empty;
+                }
+
+                byte[] plainBytes = new byte[outBlob.cbData];
+                Marshal.Copy(outBlob.pbData, plainBytes, 0, outBlob.cbData);
+                try
+                {
+                    return Encoding.UTF8.GetString(plainBytes).Trim();
+                }
+                finally
+                {
+                    Array.Clear(plainBytes, 0, plainBytes.Length);
+                }
+            }
+            catch
+            {
+                return string.Empty;
+            }
+            finally
+            {
+                if (inBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(inBlob.pbData);
+                if (entropyBlob.pbData != IntPtr.Zero) Marshal.FreeHGlobal(entropyBlob.pbData);
+                if (outBlob.pbData != IntPtr.Zero) LocalFree(outBlob.pbData);
+            }
+        }
+
+        public static string GetPosApiSecret()
+        {
+            lock (_settingsLock)
+            {
+                string decrypted = UnprotectSecretForCurrentUser(_current.PosApiSecretProtected);
+                if (!string.IsNullOrWhiteSpace(decrypted)) return decrypted;
+            }
+
+            // Optional environment variable override for automated setups/tests
+            string? envSecret = Environment.GetEnvironmentVariable("ROMA_POS_API_SECRET");
+            return string.IsNullOrWhiteSpace(envSecret) ? string.Empty : envSecret.Trim();
+        }
+
+        public static bool HasPosApiSecret() => !string.IsNullOrWhiteSpace(GetPosApiSecret());
+
+        public static void SetPosApiSecret(string? plainSecret)
+        {
+            lock (_settingsLock)
+            {
+                _current.PosApiSecretProtected = string.IsNullOrWhiteSpace(plainSecret)
+                    ? string.Empty
+                    : ProtectSecretForCurrentUser(plainSecret.Trim());
+                SaveInternal();
+            }
         }
 
         public static void Load()

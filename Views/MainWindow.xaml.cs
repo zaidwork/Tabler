@@ -72,6 +72,9 @@ namespace DoubleShoter.Views
             _scannerIdleTimer.Stop();
             if (_barcodeScanner.HasPendingInput)
             {
+                _scannerIdleTimer.Interval = _barcodeScanner.HasCompleteExplicitCardCode
+                    ? System.TimeSpan.FromMilliseconds(55)
+                    : System.TimeSpan.FromMilliseconds(180);
                 _scannerIdleTimer.Start();
             }
         }

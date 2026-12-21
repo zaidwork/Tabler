@@ -10,10 +10,9 @@ using DoubleShoter.Helpers;
 namespace DoubleShoter.Services
 {
     /// <summary>
-    /// Unified Multi-PC Cloud Sync Engine (roma_sync_domains on Supabase roma-ops).
+    /// Zero-Trust Unified Multi-PC Cloud Sync Engine (via authenticated roma-pos-api Edge Function).
     /// Synchronizes all POS business domains across multiple PCs in real time while
-    /// keeping local POS user PINs 100% isolated per device.
-    /// Legacy Garson waiter subsystem has been completely removed and replaced by ROMA Club Loyalty.
+    /// keeping local POS user PINs 100% isolated per device and locking down Supabase RLS from public browsers.
     /// </summary>
     public partial class SupabaseSyncService
     {
@@ -42,9 +41,14 @@ namespace DoubleShoter.Services
 
         private SupabaseSyncService()
         {
-            _http = new HttpClient
+            var handler = new SocketsHttpHandler
             {
-                Timeout = TimeSpan.FromSeconds(10)
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                EnableMultipleHttp2Connections = true
+            };
+            _http = new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(12)
             };
         }
 
@@ -73,17 +77,20 @@ namespace DoubleShoter.Services
         {
             try
             {
-                await Task.Delay(1200, ct).ConfigureAwait(false);
+                await Task.Delay(800, ct).ConfigureAwait(false);
 
-                // Pull-first unified multi-PC cloud sync BEFORE any push
+                // Pull-first unified multi-PC cloud sync + warm up 0ms ROMA Club laser-scan cache!
                 if (IsConfigured())
                 {
                     IsConnected = await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
 
-                    // Silently issue any automatic birthday rewards for today (idempotent once/year)
                     _ = Task.Run(async () =>
                     {
-                        try { await LoyaltyService.Instance.RunAutomatedRemindersAsync(sendInactivityReminders: false, ct).ConfigureAwait(false); }
+                        try
+                        {
+                            await LoyaltyService.Instance.WarmCacheAsync(ct).ConfigureAwait(false);
+                            await LoyaltyService.Instance.RunAutomatedRemindersAsync(sendInactivityReminders: false, ct).ConfigureAwait(false);
+                        }
                         catch { }
                     }, ct);
                 }
@@ -127,22 +134,20 @@ namespace DoubleShoter.Services
             return SettingsHelper.Current.AutoCloudSync &&
                    !string.IsNullOrWhiteSpace(url) &&
                    !string.IsNullOrWhiteSpace(key) &&
-                   !url.Contains("YOUR-PROJECT", StringComparison.OrdinalIgnoreCase);
+                   !url.Contains("YOUR-PROJECT", StringComparison.OrdinalIgnoreCase) &&
+                   SettingsHelper.HasPosApiSecret();
         }
 
-        private HttpRequestMessage CreateRequest(HttpMethod method, string endpoint, object? body = null, bool preferMinimal = false)
+        private HttpRequestMessage CreatePosGatewayRequest(object body)
         {
-            var url = SettingsHelper.Current.SupabaseUrl.TrimEnd('/') + "/rest/v1/" + endpoint;
-            var req = new HttpRequestMessage(method, url);
+            var url = SettingsHelper.Current.SupabaseUrl.TrimEnd('/') + "/functions/v1/roma-pos-api";
+            var req = new HttpRequestMessage(HttpMethod.Post, url);
             req.Headers.Add("apikey", SettingsHelper.Current.SupabaseAnonKey);
             req.Headers.Add("Authorization", "Bearer " + SettingsHelper.Current.SupabaseAnonKey);
-            req.Headers.Add("Prefer", preferMinimal ? "return=minimal" : "return=representation");
+            req.Headers.Add("x-roma-pos-secret", SettingsHelper.GetPosApiSecret());
 
-            if (body != null)
-            {
-                string json = JsonSerializer.Serialize(body);
-                req.Content = new StringContent(json, Encoding.UTF8, "application/json");
-            }
+            string json = JsonSerializer.Serialize(body);
+            req.Content = new StringContent(json, Encoding.UTF8, "application/json");
             return req;
         }
     }

@@ -1,13 +1,13 @@
-// ROMA Club - Real Web Push Delivery Edge Function (VAPID, 50-item batching, auto-cleanup)
+// ROMA Club - Hardened Web Push Delivery Edge Function (VAPID, 50-item batching, Zero-Trust POS Secret Auth)
 // Secrets required in Supabase Project Secrets:
-//   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
+//   ROMA_POS_API_SECRET, VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY
 
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 import webpush from "npm:web-push@3.6.7";
 
 const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-roma-pos-secret",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
@@ -18,6 +18,20 @@ interface PushRequestBody {
   body?: string;
   url?: string;
   tag?: string;
+}
+
+async function constantTimeSecretMatch(provided: string, expected: string): Promise<boolean> {
+  if (!provided || !expected) return false;
+  const enc = new TextEncoder();
+  const [h1, h2] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(provided)),
+    crypto.subtle.digest("SHA-256", enc.encode(expected)),
+  ]);
+  const a = new Uint8Array(h1);
+  const b = new Uint8Array(h2);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 Deno.serve(async (req: Request) => {
@@ -33,6 +47,16 @@ Deno.serve(async (req: Request) => {
   }
 
   try {
+    const expectedPosSecret = Deno.env.get("ROMA_POS_API_SECRET") ?? "";
+    const providedPosSecret = (req.headers.get("x-roma-pos-secret") ?? "").trim();
+
+    if (!expectedPosSecret || !(await constantTimeSecretMatch(providedPosSecret, expectedPosSecret))) {
+      return new Response(JSON.stringify({ ok: false, error: "UNAUTHORIZED_POS" }), {
+        status: 401,
+        headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+      });
+    }
+
     const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
     const serviceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
     const vapidPublic = Deno.env.get("VAPID_PUBLIC_KEY") ?? "";
@@ -49,7 +73,7 @@ Deno.serve(async (req: Request) => {
     webpush.setVapidDetails(vapidSubject, vapidPublic, vapidPrivate);
 
     const payload: PushRequestBody = await req.json();
-    const title = (payload.title ?? "ROMA Cafe ☕").trim().slice(0, 120);
+    const title = (payload.title ?? "ROMA Cafe").trim().slice(0, 120);
     const body = (payload.body ?? "").trim().slice(0, 500);
     const url = (payload.url ?? "/").trim();
     const tag = (payload.tag ?? "roma-club").trim().slice(0, 48);

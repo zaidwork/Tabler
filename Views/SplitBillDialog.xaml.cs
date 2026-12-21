@@ -117,7 +117,13 @@ namespace DoubleShoter.Views
                 return;
             }
             _scannerIdleTimer.Stop();
-            if (_splitScanner.HasPendingInput) _scannerIdleTimer.Start();
+            if (_splitScanner.HasPendingInput)
+            {
+                _scannerIdleTimer.Interval = _splitScanner.HasCompleteExplicitCardCode
+                    ? TimeSpan.FromMilliseconds(55)
+                    : TimeSpan.FromMilliseconds(180);
+                _scannerIdleTimer.Start();
+            }
         }
 
         private void SplitDialog_PreviewTextInput(object sender, TextCompositionEventArgs e)
@@ -131,7 +137,13 @@ namespace DoubleShoter.Views
                 return;
             }
             _scannerIdleTimer.Stop();
-            if (_splitScanner.HasPendingInput) _scannerIdleTimer.Start();
+            if (_splitScanner.HasPendingInput)
+            {
+                _scannerIdleTimer.Interval = _splitScanner.HasCompleteExplicitCardCode
+                    ? TimeSpan.FromMilliseconds(55)
+                    : TimeSpan.FromMilliseconds(180);
+                _scannerIdleTimer.Start();
+            }
         }
 
         private void OnSplitBarcodeScanned(string cardCode)
@@ -154,45 +166,61 @@ namespace DoubleShoter.Views
 
         private async System.Threading.Tasks.Task LookupAndAttachSplitCustomerAsync(string query)
         {
-            SplitLoyaltyInfoText.Text = "جاري البحث عن كرت الزبون...";
+            // 0ms instant attach from memory cache while live refresh runs
+            var cached = LoyaltyService.Instance.TryGetCachedScanDetail(query);
+            if (cached != null)
+            {
+                ApplySplitCustomerDetail(cached);
+                SoundHelper.PlaySuccess();
+            }
+            else
+            {
+                SplitLoyaltyInfoText.Text = "جاري البحث السريع عن كرت الزبون...";
+            }
+
             try
             {
                 var detail = await LoyaltyService.Instance.LookupCustomerByScanOrQueryAsync(query);
                 if (detail == null)
                 {
-                    SplitLoyaltyInfoText.Text = $"لم يتم العثور على زبون مطابق لـ ({query}).";
+                    if (cached == null) SplitLoyaltyInfoText.Text = $"لم يتم العثور على زبون مطابق لـ ({query}).";
                     return;
                 }
 
-                var availableRewards = detail.Rewards.Where(r => r.IsAvailable).ToList();
-                var existing = _customerOptions.FirstOrDefault(o => o.Attachment?.Customer.Id == detail.Customer.Id);
-                if (existing != null)
-                {
-                    existing.Attachment!.Customer = detail.Customer;
-                    existing.AvailableRewards = availableRewards;
-                    SplitCustomerCombo.SelectedItem = existing;
-                }
-                else
-                {
-                    var newOpt = BuildCustomerOption(new OrderLoyaltyAttachment
-                    {
-                        Customer = detail.Customer,
-                        ScannedAt = DateTimeOffset.UtcNow
-                    }, availableRewards);
-                    _customerOptions.Add(newOpt);
-                    SplitCustomerCombo.ItemsSource = null;
-                    SplitCustomerCombo.ItemsSource = _customerOptions;
-                    SplitCustomerCombo.SelectedItem = newOpt;
-                }
-
-                SoundHelper.PlaySuccess();
-                RefreshSplitRewardUi();
-                UpdateTotals();
+                ApplySplitCustomerDetail(detail);
+                if (cached == null) SoundHelper.PlaySuccess();
             }
             catch (Exception ex)
             {
-                SplitLoyaltyInfoText.Text = $"تعذر الاتصال بالسحابة: {ex.Message}";
+                if (cached == null) SplitLoyaltyInfoText.Text = $"تعذر الاتصال بالسحابة: {ex.Message}";
             }
+        }
+
+        private void ApplySplitCustomerDetail(LoyaltyCustomerDetail detail)
+        {
+            var availableRewards = detail.Rewards.Where(r => r.IsAvailable).ToList();
+            var existing = _customerOptions.FirstOrDefault(o => o.Attachment?.Customer.Id == detail.Customer.Id);
+            if (existing != null)
+            {
+                existing.Attachment!.Customer = detail.Customer;
+                existing.AvailableRewards = availableRewards;
+                SplitCustomerCombo.SelectedItem = existing;
+            }
+            else
+            {
+                var newOpt = BuildCustomerOption(new OrderLoyaltyAttachment
+                {
+                    Customer = detail.Customer,
+                    ScannedAt = DateTimeOffset.UtcNow
+                }, availableRewards);
+                _customerOptions.Add(newOpt);
+                SplitCustomerCombo.ItemsSource = null;
+                SplitCustomerCombo.ItemsSource = _customerOptions;
+                SplitCustomerCombo.SelectedItem = newOpt;
+            }
+
+            RefreshSplitRewardUi();
+            UpdateTotals();
         }
 
         private void SplitCustomerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)

@@ -23,6 +23,13 @@ namespace DoubleShoter.Helpers
 
         public bool HasPendingInput => _buffer.Length > 0;
 
+        /// <summary>
+        /// True when the buffer already contains a complete explicit ROMA card code (RM- + 6..10 digits),
+        /// enabling an ultra-fast 55ms idle flush for scanners without an Enter suffix.
+        /// </summary>
+        public bool HasCompleteExplicitCardCode =>
+            _buffer.Length >= 8 && _fastCharCount >= 4 && !string.IsNullOrEmpty(LoyaltyService.ExtractExplicitCardCode(_buffer.ToString()));
+
         public BarcodeScannerBuffer(long maxInterKeyMs = 250)
         {
             _maxInterKeyMs = Math.Max(20, maxInterKeyMs);
@@ -209,6 +216,9 @@ namespace DoubleShoter.Helpers
         public event Action<string>? BarcodeScanned;
 
         public bool HasPendingInput => _physicalBuffer.HasPendingInput || _textBuffer.HasPendingInput;
+
+        public bool HasCompleteExplicitCardCode =>
+            _physicalBuffer.HasCompleteExplicitCardCode || _textBuffer.HasCompleteExplicitCardCode;
 
         public DualChannelBarcodeScanner(long maxInterKeyMs = 250, long dedupCooldownMs = 650)
         {

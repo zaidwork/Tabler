@@ -207,23 +207,23 @@ namespace DoubleShoter.ViewModels
 
             try
             {
-                var customersTask = LoyaltyService.Instance.GetAllCustomersAsync();
-                var settingsTask = LoyaltyService.Instance.GetSettingsAsync();
-                var notifsTask = LoyaltyService.Instance.GetRecentNotificationsAsync(50);
+                if (!LoyaltyService.Instance.IsConfigured())
+                {
+                    StatusBanner = "مفتاح السحابة الأمني (POS Key) غير مفعّل على هذا الجهاز — أدخله مرة واحدة من شاشة الإدارة ← الإعدادات.";
+                    return;
+                }
 
-                await Task.WhenAll(customersTask, settingsTask, notifsTask);
+                var (customers, settings, notifs) = await LoyaltyService.Instance.GetCrmSnapshotAsync(50);
 
-                _allCustomers = await customersTask;
+                _allCustomers = customers;
                 TotalMembersCount = _allCustomers.Count;
                 TotalVisitsSum = _allCustomers.Sum(c => c.TotalVisits);
                 TotalVipDiscountMembersCount = _allCustomers.Count(c => c.HasAutoDiscount);
                 ApplyCustomerFilter();
 
-                var settings = await settingsTask;
                 ApplySettingsToUi(settings);
 
                 var nameById = _allCustomers.ToDictionary(c => c.Id, c => c.FullName);
-                var notifs = await notifsTask;
                 foreach (var n in notifs)
                 {
                     if (n.CustomerId.HasValue && nameById.TryGetValue(n.CustomerId.Value, out var name))

@@ -132,6 +132,9 @@ namespace DoubleShoter.Views
             _scannerIdleTimer.Stop();
             if (_dialogScanner.HasPendingInput)
             {
+                _scannerIdleTimer.Interval = _dialogScanner.HasCompleteExplicitCardCode
+                    ? TimeSpan.FromMilliseconds(55)
+                    : TimeSpan.FromMilliseconds(180);
                 _scannerIdleTimer.Start();
             }
         }
@@ -228,18 +231,44 @@ namespace DoubleShoter.Views
                 return;
             }
 
-            BindBtn.IsEnabled = false;
-            OpenProfileBtn.IsEnabled = false;
-            CustomerContentPanel.Visibility = Visibility.Collapsed;
-            StatusText.Text = "🔍 جاري البحث عن بطاقة الزبون في السحابة...";
+            string cleanQuery = query.Trim();
 
+            // 1. INSTANT 0ms RENDER from in-memory cache (eliminates waiting on repeated customer scans!)
+            var cached = LoyaltyService.Instance.TryGetCachedScanDetail(cleanQuery);
+            if (cached != null)
+            {
+                _currentDetail = cached;
+                BindCustomerDetail(cached);
+                StatusText.Text = "تم التعرف على البطاقة فوراً — جاري تحديث أحدث الرصيد والهدايا...";
+            }
+            else
+            {
+                BindBtn.IsEnabled = false;
+                OpenProfileBtn.IsEnabled = false;
+                CustomerContentPanel.Visibility = Visibility.Collapsed;
+                StatusText.Text = "جاري البحث السريع عن بطاقة الزبون...";
+            }
+
+            // 2. Live single-roundtrip sync via Zero-Trust roma-pos-api (scan_fast)
             try
             {
-                var detail = await LoyaltyService.Instance.LookupCustomerByScanOrQueryAsync(query.Trim());
+                if (!LoyaltyService.Instance.IsConfigured())
+                {
+                    if (cached == null)
+                    {
+                        StatusText.Text = "مفتاح السحابة الأمني (POS Key) غير مفعّل على هذا الجهاز — أدخله من شاشة الإدارة ← الإعدادات.";
+                    }
+                    return;
+                }
+
+                var detail = await LoyaltyService.Instance.LookupCustomerByScanOrQueryAsync(cleanQuery);
                 if (detail == null)
                 {
-                    _currentDetail = null;
-                    StatusText.Text = $"⚠️ لم يتم العثور على زبون مطابق لـ ({query.Trim()}). تأكد من تسجيل الزبون في تطبيق ROMA Club.";
+                    if (cached == null)
+                    {
+                        _currentDetail = null;
+                        StatusText.Text = $"لم يتم العثور على زبون مطابق لـ ({cleanQuery}). تأكد من تسجيل الزبون في تطبيق ROMA Club.";
+                    }
                     return;
                 }
 
@@ -248,7 +277,10 @@ namespace DoubleShoter.Views
             }
             catch (Exception ex)
             {
-                StatusText.Text = $"⚠️ تعذر الاتصال بسحابة الزبائن: {ex.Message}";
+                if (cached == null)
+                {
+                    StatusText.Text = $"تعذر الاتصال بسحابة الزبائن: {ex.Message}";
+                }
             }
         }
 

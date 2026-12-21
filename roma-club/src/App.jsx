@@ -23,10 +23,30 @@ import {
 } from './lib/supabase';
 import { computeProgress, formatRewardBadge } from './lib/loyaltyHelpers';
 
+const PORTAL_CACHE_KEY = 'roma_club_portal_cache_v1';
+
+function readCachedPortal() {
+  try {
+    const raw = localStorage.getItem(PORTAL_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedPortal(data) {
+  try {
+    if (data) localStorage.setItem(PORTAL_CACHE_KEY, JSON.stringify(data));
+    else localStorage.removeItem(PORTAL_CACHE_KEY);
+  } catch {
+    // ignore storage limits
+  }
+}
+
 export default function App() {
   const [token, setToken] = useState(() => getSavedToken());
-  const [portal, setPortal] = useState(null);
-  const [loading, setLoading] = useState(() => Boolean(getSavedToken()));
+  const [portal, setPortal] = useState(() => (getSavedToken() ? readCachedPortal() : null));
+  const [loading, setLoading] = useState(() => Boolean(getSavedToken()) && !readCachedPortal());
   const [refreshing, setRefreshing] = useState(false);
   const [activeTab, setActiveTab] = useState('card'); // 'card' | 'rewards' | 'notifs' | 'history'
 
@@ -39,13 +59,15 @@ export default function App() {
       const res = await fetchCustomerPortal(activeToken);
       if (!res?.ok) {
         saveToken('');
+        writeCachedPortal(null);
         setToken('');
         setPortal(null);
         return;
       }
       setPortal(res);
+      writeCachedPortal(res);
     } catch {
-      // Keep last cached portal state if temporarily offline
+      // Keep last cached portal state so barcode works 100% offline in the cafe!
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -54,26 +76,41 @@ export default function App() {
 
   useEffect(() => {
     if (token) {
-      loadPortal(token, false);
+      loadPortal(token, Boolean(readCachedPortal()));
     }
   }, [token, loadPortal]);
 
-  // Periodic light refresh every 20s while app is open
+  // Periodic light refresh every 20s + instant refresh when push arrives or app returns to foreground
   useEffect(() => {
     if (!token) return;
     const id = setInterval(() => loadPortal(token, true), 20000);
-    return () => clearInterval(id);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') loadPortal(token, true);
+    };
+    const onSwMessage = (ev) => {
+      if (ev?.data?.type === 'ROMA_PUSH_RECEIVED') loadPortal(token, true);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    navigator.serviceWorker?.addEventListener('message', onSwMessage);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage);
+    };
   }, [token, loadPortal]);
 
   const handleAuthenticated = (newToken, customer) => {
     saveToken(newToken);
     setToken(newToken);
-    setPortal((prev) => prev || { ok: true, customer, settings: {}, rewards: [], transactions: [], notifications: [] });
+    const initial = { ok: true, customer, settings: {}, rewards: [], transactions: [], notifications: [] };
+    setPortal((prev) => prev || initial);
+    writeCachedPortal(initial);
   };
 
   const handleLogout = async () => {
     const oldToken = token;
     saveToken('');
+    writeCachedPortal(null);
     setToken('');
     setPortal(null);
     if (oldToken) await logoutCustomer(oldToken);
