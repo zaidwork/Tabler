@@ -241,7 +241,7 @@ namespace DoubleShoter.ViewModels
             ActiveInstance = this;
             _mainViewModel = mainViewModel;
             _isCloudConnected = DoubleShoter.Services.SupabaseSyncService.Instance.IsConnected;
-            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً (مزامنة الأجهزة + ROMA Club)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged += OnCloudConnectionChanged;
             _ = LoadData();
         }
@@ -251,7 +251,7 @@ namespace DoubleShoter.ViewModels
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 IsCloudConnected = connected;
-                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً مع هواتف الجارسونات" : "السحابة غير متصلة (العمل مستمر محلياً)";
+                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً (مزامنة الأجهزة + ROMA Club)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             });
         }
 
@@ -298,8 +298,7 @@ namespace DoubleShoter.ViewModels
             NotifyOrderHeaderChanged();
         }
 
-        private readonly Dictionary<int, OrderLoyaltyAttachment> _loyaltyByOrderId = new();
-
+        [ObservableProperty] private ObservableCollection<OrderLoyaltyAttachment> _attachedLoyaltyCustomers = new();
         [ObservableProperty] private bool _hasAttachedCustomer = false;
         [ObservableProperty] private string _attachedCustomerBannerText = string.Empty;
         [ObservableProperty] private string _attachedRewardBannerText = string.Empty;
@@ -307,28 +306,40 @@ namespace DoubleShoter.ViewModels
 
         private void SyncLoyaltyBannerForActiveOrder()
         {
-            if (ActiveOrder != null && _loyaltyByOrderId.TryGetValue(ActiveOrder.Id, out var att))
+            if (ActiveOrder != null)
             {
-                HasAttachedCustomer = true;
-                AttachedCustomerBannerText = $"⭐ {att.Customer.FullName} ({att.Customer.CardCode}) • {att.Customer.Points} نقطة | {att.Customer.Stamps} ختم";
-                if (att.SelectedReward != null)
+                var attachments = OrderLoyaltyRegistry.GetAttachments(ActiveOrder.Id);
+                AttachedLoyaltyCustomers = new ObservableCollection<OrderLoyaltyAttachment>(attachments);
+
+                if (attachments.Count > 0)
                 {
-                    HasAttachedReward = true;
-                    AttachedRewardBannerText = $"🎁 هدية مطبّقة: {att.SelectedReward.Title} (خصم {att.RewardDiscountAmount:F2} ₪)";
-                }
-                else
-                {
-                    HasAttachedReward = false;
-                    AttachedRewardBannerText = string.Empty;
+                    HasAttachedCustomer = true;
+                    var breakdown = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                        ActiveOrderSubtotal,
+                        OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id),
+                        attachments);
+
+                    AttachedCustomerBannerText = attachments.Count == 1
+                        ? $"{attachments[0].Customer.FullName} ({attachments[0].Customer.CardCode}) • {attachments[0].Customer.Points} نقطة | {attachments[0].Customer.Stamps} ختم"
+                        : $"{attachments.Count} كروت ROMA Club مرتبطة بهذه الطاولة";
+
+                    var perks = new List<string>();
+                    if (breakdown.AutoDiscount > 0)
+                        perks.Add($"خصم VIP تلقائي: -{breakdown.AutoDiscount:F2} ₪ ({breakdown.AppliedAutoDiscountCustomerName})");
+                    if (breakdown.RewardDiscount > 0)
+                        perks.Add($"هدايا مطبّقة: -{breakdown.RewardDiscount:F2} ₪");
+
+                    HasAttachedReward = perks.Count > 0;
+                    AttachedRewardBannerText = string.Join("  •  ", perks);
+                    return;
                 }
             }
-            else
-            {
-                HasAttachedCustomer = false;
-                AttachedCustomerBannerText = string.Empty;
-                HasAttachedReward = false;
-                AttachedRewardBannerText = string.Empty;
-            }
+
+            AttachedLoyaltyCustomers = new ObservableCollection<OrderLoyaltyAttachment>();
+            HasAttachedCustomer = false;
+            AttachedCustomerBannerText = string.Empty;
+            HasAttachedReward = false;
+            AttachedRewardBannerText = string.Empty;
         }
 
         private bool _isCustomerScanDialogOpen = false;
@@ -462,30 +473,31 @@ namespace DoubleShoter.ViewModels
 
             if (ActiveOrder == null) return;
 
-            double rewardDiscount = 0;
-            if (dialog.SelectedReward != null)
-            {
-                rewardDiscount = DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(dialog.SelectedReward, ActiveOrderSubtotal);
-                if (rewardDiscount > 0)
-                {
-                    ActiveOrderDiscount = Math.Round(Math.Min(ActiveOrderSubtotal, rewardDiscount), 2);
-                    CalculateTotal();
-                    await SaveActiveOrder();
-                }
-            }
+            // Preserve any existing manual cashier discount as baseline before attaching the first loyalty card
+            double manualBaseline = OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id)
+                ? OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id)
+                : ActiveOrderDiscount;
 
-            _loyaltyByOrderId[ActiveOrder.Id] = new OrderLoyaltyAttachment
-            {
-                Customer = dialog.SelectedCustomer,
-                SelectedReward = dialog.SelectedReward,
-                RewardDiscountAmount = rewardDiscount
-            };
-
+            OrderLoyaltyRegistry.Attach(ActiveOrder.Id, dialog.SelectedCustomer, dialog.SelectedReward, manualBaseline);
+            CalculateTotal();
+            await SaveActiveOrder();
             SyncLoyaltyBannerForActiveOrder();
+
+            var breakdown = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                ActiveOrderSubtotal,
+                OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id),
+                OrderLoyaltyRegistry.GetAttachments(ActiveOrder.Id));
+
             DoubleShoter.Helpers.SoundHelper.PlaySuccess();
+            var appliedNotes = new List<string>();
+            if (dialog.SelectedCustomer.HasAutoDiscount)
+                appliedNotes.Add($"خصم تلقائي ({dialog.SelectedCustomer.AutoDiscountBadgeText})");
+            if (dialog.SelectedReward != null)
+                appliedNotes.Add($"هدية ({dialog.SelectedReward.Title})");
+
             ToastManager.ShowSuccess(
-                dialog.SelectedReward != null
-                    ? $"تم ربط {dialog.SelectedCustomer.FullName} وتطبيق هدية ({dialog.SelectedReward.Title}) بنجاح!"
+                appliedNotes.Count > 0
+                    ? $"تم ربط {dialog.SelectedCustomer.FullName} وتطبيق {string.Join(" + ", appliedNotes)} — إجمالي الخصم: {breakdown.TotalDiscount:F2} ₪!"
                     : $"تم ربط كرت الزبون ({dialog.SelectedCustomer.FullName}) بالفاتورة — ستُضاف نقاطه تلقائياً عند الدفع.",
                 "ROMA Club");
             }
@@ -496,19 +508,36 @@ namespace DoubleShoter.ViewModels
         }
 
         [RelayCommand]
+        private async System.Threading.Tasks.Task DetachSingleLoyaltyCustomer(OrderLoyaltyAttachment? attachment)
+        {
+            if (ActiveOrder == null || attachment == null) return;
+            if (OrderLoyaltyRegistry.DetachCustomer(ActiveOrder.Id, attachment.Customer.Id))
+            {
+                if (!OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                {
+                    // Restore manual baseline cleanly when last card is detached
+                    ActiveOrderDiscount = 0;
+                }
+                CalculateTotal();
+                await SaveActiveOrder();
+                SyncLoyaltyBannerForActiveOrder();
+                ToastManager.ShowInfo($"تم فك ربط كرت ({attachment.Customer.FullName}) وإعادة احتساب الفاتورة.", "ROMA Club");
+            }
+        }
+
+        [RelayCommand]
         private async System.Threading.Tasks.Task DetachLoyaltyCustomer()
         {
             if (ActiveOrder == null) return;
-            if (_loyaltyByOrderId.Remove(ActiveOrder.Id, out var old))
+            double manualBaseline = OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id);
+            var removed = OrderLoyaltyRegistry.DetachAll(ActiveOrder.Id);
+            if (removed.Count > 0)
             {
-                if (old.SelectedReward != null && old.RewardDiscountAmount > 0)
-                {
-                    ActiveOrderDiscount = Math.Max(0, Math.Round(ActiveOrderDiscount - old.RewardDiscountAmount, 2));
-                    CalculateTotal();
-                    await SaveActiveOrder();
-                }
+                ActiveOrderDiscount = manualBaseline;
+                CalculateTotal();
+                await SaveActiveOrder();
                 SyncLoyaltyBannerForActiveOrder();
-                ToastManager.ShowInfo("تم فك ربط كرت الزبون عن هذه الفاتورة.", "ROMA Club");
+                ToastManager.ShowInfo("تم فك ربط كروت الزبائن عن هذه الفاتورة وإعادة احتساب الإجمالي.", "ROMA Club");
             }
         }
 
@@ -1279,11 +1308,24 @@ namespace DoubleShoter.ViewModels
 
             if (freshOrder == null) return;
 
-            var dialog = new DoubleShoter.Views.SplitBillDialog(currentTableSnapshot, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1);
+            var tableAttachments = OrderLoyaltyRegistry.GetAttachments(freshOrder.Id);
+            var dialog = new DoubleShoter.Views.SplitBillDialog(currentTableSnapshot, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1, tableAttachments);
             dialog.Owner = Application.Current.MainWindow;
             if (dialog.ShowDialog() == true)
             {
                 RecordLocalInteraction(currentTableSnapshot.Number);
+
+                // If a specific customer card was credited on this split portion, remove them from remaining table cards
+                if (dialog.CreditedCustomerId.HasValue)
+                {
+                    OrderLoyaltyRegistry.DetachCustomer(freshOrder.Id, dialog.CreditedCustomerId.Value);
+                }
+
+                // If split finished the entire bill, clear any uncredited cards cleanly
+                if (dialog.CompletedEntireOrder)
+                {
+                    OrderLoyaltyRegistry.DetachAll(freshOrder.Id);
+                }
 
                 if (currentTableSnapshot.IsTakeaway)
                 {
@@ -1293,6 +1335,12 @@ namespace DoubleShoter.ViewModels
                     if (remainingOrder != null)
                     {
                         await OpenTakeaway(remainingOrder);
+                        if (OrderLoyaltyRegistry.HasAttachments(remainingOrder.Id))
+                        {
+                            CalculateTotal();
+                            await SaveActiveOrder();
+                            SyncLoyaltyBannerForActiveOrder();
+                        }
                     }
                     else
                     {
@@ -1308,6 +1356,12 @@ namespace DoubleShoter.ViewModels
                     if (updatedTable != null && updatedTable.Status == "Occupied")
                     {
                         await SelectTable(updatedTable);
+                        if (ActiveOrder != null && OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                        {
+                            CalculateTotal();
+                            await SaveActiveOrder();
+                            SyncLoyaltyBannerForActiveOrder();
+                        }
                     }
                     else
                     {
@@ -1419,6 +1473,7 @@ namespace DoubleShoter.ViewModels
                     RecordLocalInteraction(sourceTableNum);
                     RecordLocalInteraction(targetTableNum);
                     await System.Threading.Tasks.Task.Run(() => DatabaseHelper.MergeTables(sourceTableId, targetTableId, sourceOrderId, targetOrderId, userId, cashierName, sourceTableNum, targetTableNum));
+                    OrderLoyaltyRegistry.MigrateOrder(sourceOrderId, targetOrderId);
                     freshTargetOrder = await System.Threading.Tasks.Task.Run(() => DatabaseHelper.GetOrder(targetOrderId));
                 }
                 catch (Exception ex)
@@ -1439,6 +1494,12 @@ namespace DoubleShoter.ViewModels
                 if (newSelected != null)
                 {
                     await SelectTable(newSelected);
+                    if (ActiveOrder != null && OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                    {
+                        CalculateTotal();
+                        await SaveActiveOrder();
+                        SyncLoyaltyBannerForActiveOrder();
+                    }
                 }
             }
         }
@@ -1526,6 +1587,7 @@ namespace DoubleShoter.ViewModels
                 var userId = _mainViewModel.CurrentUser?.Id ?? 1;
                 var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelTakeawayOrder(order.Id));
+                OrderLoyaltyRegistry.DetachAll(order.Id);
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إلغاء طلب سفري", $"إلغاء الطلب السفري رقم #{order.Id} بمبلغ {order.Total:F2} ₪"));
                 ActiveTakeawayOrders.Remove(order);
                 DoubleShoter.Helpers.SoundHelper.PlayReject();
@@ -1652,36 +1714,61 @@ namespace DoubleShoter.ViewModels
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CloseTableAndPay(tableId, orderId, paymentMethod, userId, debtorId, debtNotes));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "دفع وإنهاء طلب", $"دفع وإغلاق {tableDesc} بمبلغ {total:F2} ₪ باستخدام {methodAr}" + (paymentMethod == "Debt" ? $" (على حساب الزبون: {debtorName})" : "")));
 
-                // Award ROMA Club Loyalty points/stamps & redeem gift if a customer card was linked to this order
-                if (_loyaltyByOrderId.Remove(orderId, out var loyaltyAtt))
+                // Award ROMA Club Loyalty points/stamps, log purchased items & attendance time, and redeem gifts
+                var attachedCards = OrderLoyaltyRegistry.DetachAll(orderId);
+                if (attachedCards.Count > 0)
                 {
                     int loyaltyTableNum = isTakeaway ? 0 : tableNumber;
+                    var purchasedOrderItems = itemsSnapshot.Select(i => new OrderItem
+                    {
+                        ProductId = i.ProductId,
+                        NameAr = i.NameAr,
+                        Price = i.BasePrice,
+                        Quantity = i.Quantity,
+                        Modifiers = i.Modifiers,
+                        SelectedSize = i.SelectedSize,
+                        Note = i.Note
+                    }).ToList();
+
+                    double sharePerCard = OrderLoyaltyRegistry.CalculateEqualSharePerCustomer(total, attachedCards.Count);
+                    string? sharedVisitNote = attachedCards.Count > 1
+                        ? (isTakeaway
+                            ? $"طلب سفري مشترك #{orderId} ({attachedCards.Count} كروت)"
+                            : $"فاتورة مشتركة طاولة #{loyaltyTableNum} ({attachedCards.Count} كروت)")
+                        : null;
+
                     _ = System.Threading.Tasks.Task.Run(async () =>
                     {
-                        try
+                        foreach (var loyaltyAtt in attachedCards)
                         {
-                            var awardRes = await DoubleShoter.Services.LoyaltyService.Instance.AwardLoyaltyForOrderAsync(
-                                loyaltyAtt.Customer.Id,
-                                total,
-                                orderId,
-                                loyaltyTableNum,
-                                cashierUsername,
-                                loyaltyAtt.SelectedReward?.Id);
-
-                            if (awardRes.Ok)
+                            try
                             {
-                                Application.Current?.Dispatcher.BeginInvoke(() =>
+                                var awardRes = await DoubleShoter.Services.LoyaltyService.Instance.AwardLoyaltyForOrderAsync(
+                                    loyaltyAtt.Customer.Id,
+                                    sharePerCard,
+                                    orderId,
+                                    loyaltyTableNum,
+                                    cashierUsername,
+                                    loyaltyAtt.SelectedReward?.Id,
+                                    purchasedOrderItems,
+                                    loyaltyAtt.ScannedAt,
+                                    sharedVisitNote);
+
+                                if (awardRes.Ok)
                                 {
-                                    string msg = awardRes.UnlockedCount > 0
-                                        ? $"🎉 مبروك! فتح الزبون {loyaltyAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
-                                        : $"⭐ تم تحديث كرت {loyaltyAtt.Customer.FullName} (نقاط: {awardRes.NewPoints} | أختام: {awardRes.NewStamps}) وإرسال إشعار لهاتفه.";
-                                    ToastManager.ShowSuccess(msg, "ROMA Club");
-                                });
+                                    Application.Current?.Dispatcher.BeginInvoke(() =>
+                                    {
+                                        string msg = awardRes.UnlockedCount > 0
+                                            ? $"مبروك! فتح الزبون {loyaltyAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
+                                            : $"تم تحديث كرت {loyaltyAtt.Customer.FullName} (نقاط: {awardRes.NewPoints} | أختام: {awardRes.NewStamps}) وتسجيل أصناف طلبه.";
+                                        ToastManager.ShowSuccess(msg, "ROMA Club");
+                                    });
+                                }
                             }
-                        }
-                        catch (Exception exLoyalty)
-                        {
-                            System.Diagnostics.Debug.WriteLine($"Loyalty award failed: {exLoyalty.Message}");
+                            catch (Exception exLoyalty)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"Loyalty award failed for customer {loyaltyAtt.Customer.Id}: {exLoyalty.Message}");
+                            }
                         }
                     });
                 }
@@ -1789,6 +1876,7 @@ namespace DoubleShoter.ViewModels
                         var userId = _mainViewModel.CurrentUser?.Id ?? 1;
                         var cashierUsername = _mainViewModel.CurrentUser?.Username ?? "كاشير";
                         await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelTakeawayOrder(orderId.Value));
+                        OrderLoyaltyRegistry.DetachAll(orderId.Value);
                         await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إلغاء طلب سفري", $"إلغاء الطلب السفري رقم #{orderId.Value} بمبلغ {orderTotal:F2} ₪"));
                         var existing = ActiveTakeawayOrders.FirstOrDefault(o => o.Id == orderId.Value);
                         if (existing != null) ActiveTakeawayOrders.Remove(existing);
@@ -1826,7 +1914,7 @@ namespace DoubleShoter.ViewModels
 
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إخلاء طاولة وإلغاء طلب", $"إلغاء وإخلاء طاولة {tableNumber} وإلغاء الطلب النشط رقم {orderId}"));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelActiveOrderAndFreeTable(tableId, orderId));
-                if (orderId.HasValue) _loyaltyByOrderId.Remove(orderId.Value);
+                if (orderId.HasValue) OrderLoyaltyRegistry.DetachAll(orderId.Value);
 
                 // Play Sound
                 DoubleShoter.Helpers.SoundHelper.PlayReject();
@@ -1858,14 +1946,31 @@ namespace DoubleShoter.ViewModels
             if (ActiveOrderItems.Count == 0 || subtotal <= 0)
             {
                 ActiveOrderDiscount = 0;
+                ActiveOrderTotal = 0;
             }
-            else if (ActiveOrderDiscount > subtotal)
+            else if (ActiveOrder != null && OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
             {
-                ActiveOrderDiscount = Math.Round(subtotal, 2);
+                var breakdown = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                    subtotal,
+                    OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id),
+                    OrderLoyaltyRegistry.GetAttachments(ActiveOrder.Id));
+                ActiveOrderDiscount = breakdown.TotalDiscount;
+                ActiveOrderTotal = breakdown.NetTotal;
             }
-            ActiveOrderTotal = Math.Round(Math.Max(0, subtotal - ActiveOrderDiscount), 2);
+            else
+            {
+                if (ActiveOrderDiscount > subtotal)
+                {
+                    ActiveOrderDiscount = Math.Round(subtotal, 2);
+                }
+                ActiveOrderTotal = Math.Round(Math.Max(0, subtotal - ActiveOrderDiscount), 2);
+            }
             OnPropertyChanged(nameof(ActiveOrderSubtotal));
             OnPropertyChanged(nameof(IsDiscountApplied));
+            if (ActiveOrder != null && OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+            {
+                SyncLoyaltyBannerForActiveOrder();
+            }
         }
 
         private async System.Threading.Tasks.Task SaveActiveOrder()
@@ -1920,7 +2025,17 @@ namespace DoubleShoter.ViewModels
                 await _posSemaphore.WaitAsync();
                 try
                 {
-                    ActiveOrderDiscount = dialog.DiscountAmount;
+                    if (OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                    {
+                        var loyaltyOnly = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                            subtotal, 0, OrderLoyaltyRegistry.GetAttachments(ActiveOrder.Id));
+                        double newManual = Math.Max(0, Math.Round(dialog.DiscountAmount - loyaltyOnly.TotalDiscount, 2));
+                        OrderLoyaltyRegistry.SetManualDiscountBaseline(ActiveOrder.Id, newManual);
+                    }
+                    else
+                    {
+                        ActiveOrderDiscount = dialog.DiscountAmount;
+                    }
                     CalculateTotal();
             OnPropertyChanged(nameof(CurrentOrderDisplayTitle));
             OnPropertyChanged(nameof(CurrentOrderBadgeText));

@@ -10,11 +10,19 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using DoubleShoter.DataAccess;
 using DoubleShoter.Models;
+using DoubleShoter.Services;
 using DoubleShoter.ViewModels;
 using DoubleShoter.Helpers;
 
 namespace DoubleShoter.Views
 {
+    public sealed class SplitCustomerOption
+    {
+        public OrderLoyaltyAttachment? Attachment { get; init; }
+        public List<CustomerReward> AvailableRewards { get; set; } = new();
+        public string DisplayLabel { get; init; } = string.Empty;
+    }
+
     public partial class SplitBillDialog : Window
     {
         private readonly Table _table;
@@ -22,10 +30,19 @@ namespace DoubleShoter.Views
         private readonly int _cashierId;
         private readonly string _cashierName;
         private readonly double _originalTotal;
+        private readonly List<SplitCustomerOption> _customerOptions = new();
+        private readonly DualChannelBarcodeScanner _splitScanner = new(maxInterKeyMs: 250, dedupCooldownMs: 650);
+        private readonly System.Diagnostics.Stopwatch _scannerClock = System.Diagnostics.Stopwatch.StartNew();
+        private readonly System.Windows.Threading.DispatcherTimer _scannerIdleTimer;
 
         private List<SplitBillItem> _splitItems = new();
+        private SplitCustomerOption? _selectedSplitCustomer;
+        private CustomerReward? _selectedSplitReward;
 
-        public SplitBillDialog(Table table, Order order, int cashierId)
+        public long? CreditedCustomerId { get; private set; }
+        public bool CompletedEntireOrder { get; private set; }
+
+        public SplitBillDialog(Table table, Order order, int cashierId, List<OrderLoyaltyAttachment>? tableAttachments = null)
         {
             InitializeComponent();
             _table = table;
@@ -42,7 +59,193 @@ namespace DoubleShoter.Views
                 : $"تقسيم الفاتورة - طاولة {_table.Number}";
             OrderTotalTextBlock.Text = $"{_originalTotal:F2} ₪";
 
+            // Setup built-in laser barcode scanner right inside SplitBillDialog
+            _scannerIdleTimer = new System.Windows.Threading.DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(180)
+            };
+            _scannerIdleTimer.Tick += (_, _) =>
+            {
+                _scannerIdleTimer.Stop();
+                _splitScanner.TryFlushIdle(_scannerClock.ElapsedMilliseconds);
+            };
+            PreviewKeyDown += SplitDialog_PreviewKeyDown;
+            PreviewTextInput += SplitDialog_PreviewTextInput;
+            _splitScanner.BarcodeScanned += OnSplitBarcodeScanned;
+            Closed += (_, _) => _scannerIdleTimer.Stop();
+
+            // Populate customer selector with any cards already attached to the table
+            _customerOptions.Add(new SplitCustomerOption
+            {
+                Attachment = null,
+                DisplayLabel = "بدون كرت زبون لهذا الجزء"
+            });
+
+            if (tableAttachments != null)
+            {
+                foreach (var att in tableAttachments)
+                {
+                    _customerOptions.Add(BuildCustomerOption(att, att.SelectedReward != null ? new List<CustomerReward> { att.SelectedReward } : new List<CustomerReward>()));
+                }
+            }
+
+            SplitCustomerCombo.ItemsSource = _customerOptions;
+            SplitCustomerCombo.SelectedIndex = _customerOptions.Count > 1 ? 1 : 0;
+
             LoadItems();
+        }
+
+        private static SplitCustomerOption BuildCustomerOption(OrderLoyaltyAttachment att, List<CustomerReward> rewards)
+        {
+            string badge = att.Customer.HasAutoDiscount ? $" • {att.Customer.AutoDiscountBadgeText}" : string.Empty;
+            return new SplitCustomerOption
+            {
+                Attachment = att,
+                AvailableRewards = rewards,
+                DisplayLabel = $"{att.Customer.FullName} ({att.Customer.CardCode}){badge}"
+            };
+        }
+
+        private void SplitDialog_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            var actualKey = BarcodeScannerBuffer.ResolveActualKey(e);
+            if (_splitScanner.FeedKeyDown(actualKey, Keyboard.Modifiers, nowMs))
+            {
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
+                return;
+            }
+            _scannerIdleTimer.Stop();
+            if (_splitScanner.HasPendingInput) _scannerIdleTimer.Start();
+        }
+
+        private void SplitDialog_PreviewTextInput(object sender, TextCompositionEventArgs e)
+        {
+            if (string.IsNullOrEmpty(e.Text)) return;
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            if (_splitScanner.FeedTextInput(e.Text, nowMs))
+            {
+                _scannerIdleTimer.Stop();
+                e.Handled = true;
+                return;
+            }
+            _scannerIdleTimer.Stop();
+            if (_splitScanner.HasPendingInput) _scannerIdleTimer.Start();
+        }
+
+        private void OnSplitBarcodeScanned(string cardCode)
+        {
+            _scannerIdleTimer.Stop();
+            Dispatcher.BeginInvoke(async () => await LookupAndAttachSplitCustomerAsync(cardCode));
+        }
+
+        private async void ScanCustomerForSplit_Click(object sender, RoutedEventArgs e)
+        {
+            string? query = InputDialog.Show(
+                this,
+                "امسح كرت الزبون بالليزر أو أدخل رقم الجوال / كود الكرت (RM-...) لربطه بهذا الجزء من الفاتورة:",
+                "");
+            if (!string.IsNullOrWhiteSpace(query))
+            {
+                await LookupAndAttachSplitCustomerAsync(query.Trim());
+            }
+        }
+
+        private async System.Threading.Tasks.Task LookupAndAttachSplitCustomerAsync(string query)
+        {
+            SplitLoyaltyInfoText.Text = "جاري البحث عن كرت الزبون...";
+            try
+            {
+                var detail = await LoyaltyService.Instance.LookupCustomerByScanOrQueryAsync(query);
+                if (detail == null)
+                {
+                    SplitLoyaltyInfoText.Text = $"لم يتم العثور على زبون مطابق لـ ({query}).";
+                    return;
+                }
+
+                var availableRewards = detail.Rewards.Where(r => r.IsAvailable).ToList();
+                var existing = _customerOptions.FirstOrDefault(o => o.Attachment?.Customer.Id == detail.Customer.Id);
+                if (existing != null)
+                {
+                    existing.Attachment!.Customer = detail.Customer;
+                    existing.AvailableRewards = availableRewards;
+                    SplitCustomerCombo.SelectedItem = existing;
+                }
+                else
+                {
+                    var newOpt = BuildCustomerOption(new OrderLoyaltyAttachment
+                    {
+                        Customer = detail.Customer,
+                        ScannedAt = DateTimeOffset.UtcNow
+                    }, availableRewards);
+                    _customerOptions.Add(newOpt);
+                    SplitCustomerCombo.ItemsSource = null;
+                    SplitCustomerCombo.ItemsSource = _customerOptions;
+                    SplitCustomerCombo.SelectedItem = newOpt;
+                }
+
+                SoundHelper.PlaySuccess();
+                RefreshSplitRewardUi();
+                UpdateTotals();
+            }
+            catch (Exception ex)
+            {
+                SplitLoyaltyInfoText.Text = $"تعذر الاتصال بالسحابة: {ex.Message}";
+            }
+        }
+
+        private void SplitCustomerCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            _selectedSplitCustomer = SplitCustomerCombo.SelectedItem as SplitCustomerOption;
+            _selectedSplitReward = _selectedSplitCustomer?.Attachment?.SelectedReward;
+            RefreshSplitRewardUi();
+            UpdateTotals();
+        }
+
+        private void SplitRewardCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            _selectedSplitReward = (SplitRewardCombo.SelectedItem as RewardChoiceOption)?.Reward;
+            UpdateTotals();
+        }
+
+        private void RefreshSplitRewardUi()
+        {
+            if (SplitLoyaltyInfoText == null || SplitRewardBox == null) return;
+
+            var att = _selectedSplitCustomer?.Attachment;
+            if (att == null)
+            {
+                SplitLoyaltyInfoText.Text = "امسح باركود الزبون بالليزر مباشرة لتطبيق خصمه ونقاطه على هذا الجزء";
+                SplitRewardBox.Visibility = Visibility.Collapsed;
+                _selectedSplitReward = null;
+                return;
+            }
+
+            string discInfo = att.Customer.HasAutoDiscount
+                ? $" • خصم VIP تلقائي: {att.Customer.AutoDiscountBadgeText}"
+                : string.Empty;
+            SplitLoyaltyInfoText.Text = $"مربوط: {att.Customer.FullName} ({att.Customer.Points} نقطة | {att.Customer.Stamps} ختم){discInfo}";
+
+            var rewards = _selectedSplitCustomer!.AvailableRewards;
+            if (rewards.Count > 0)
+            {
+                var choices = new List<RewardChoiceOption>
+                {
+                    new() { Reward = null, DisplayLabel = "بدون استخدام هدية الآن" }
+                };
+                choices.AddRange(rewards.Select(r => new RewardChoiceOption { Reward = r, DisplayLabel = r.SummaryLine }));
+                SplitRewardCombo.ItemsSource = choices;
+                SplitRewardCombo.SelectedIndex = _selectedSplitReward != null
+                    ? Math.Max(0, choices.FindIndex(c => c.Reward?.Id == _selectedSplitReward.Id))
+                    : 0;
+                SplitRewardBox.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                SplitRewardCombo.ItemsSource = null;
+                SplitRewardBox.Visibility = Visibility.Collapsed;
+            }
         }
 
         private void LoadItems()
@@ -61,31 +264,98 @@ namespace DoubleShoter.Views
             }
         }
 
+        private (double PaidTotal, double PaidDiscount, double RemainingTotal, double RemainingDiscount) ComputeSplitFinancials(
+            double rawPaid, double rawAll)
+        {
+            double propOrderDiscount = (_order.Discount > 0 && rawAll > 0)
+                ? Math.Round(Math.Min(_order.Discount, _order.Discount * (rawPaid / rawAll)), 2)
+                : 0;
+
+            double paidDiscount = propOrderDiscount;
+            if (_selectedSplitCustomer?.Attachment != null && rawPaid > 0)
+            {
+                var splitAtt = new OrderLoyaltyAttachment
+                {
+                    Customer = _selectedSplitCustomer.Attachment.Customer,
+                    SelectedReward = _selectedSplitReward
+                };
+                var custBreakdown = LoyaltyService.ComputeCombinedOrderDiscounts(rawPaid, 0, new[] { splitAtt });
+                // Never double-discount if parent order already carried this customer's discount
+                paidDiscount = Math.Round(Math.Min(rawPaid, Math.Max(propOrderDiscount, custBreakdown.TotalDiscount)), 2);
+            }
+
+            double paidTotal = Math.Round(Math.Max(0, rawPaid - paidDiscount), 2);
+            double remainingDiscount = Math.Max(0, Math.Round(_order.Discount - propOrderDiscount, 2));
+            double rawRemaining = Math.Max(0, Math.Round(rawAll - rawPaid, 2));
+            double remainingTotal = Math.Max(0, Math.Round(rawRemaining - remainingDiscount, 2));
+
+            // Keep consistent with existing partial credit rows (if _originalTotal < rawAll - _order.Discount)
+            double maxRemainingAllowed = Math.Max(0, Math.Round(_originalTotal - Math.Max(0, rawPaid - propOrderDiscount), 2));
+            if (remainingTotal > maxRemainingAllowed + 0.01)
+            {
+                remainingTotal = maxRemainingAllowed;
+            }
+
+            return (paidTotal, paidDiscount, remainingTotal, remainingDiscount);
+        }
+
         private void UpdateTotals()
         {
             if (SplitTabControl == null) return;
 
             double selectedTotal = 0;
+            double splitDiscount = 0;
+            double remainingTotal = _originalTotal;
+
             if (SplitTabControl.SelectedIndex == 0)
             {
-                // Mode 0: Split by Items (apply proportional discount if parent order has a discount)
+                // Mode 0: Split by Items
                 double rawSelected = _splitItems.Where(i => i.IsSelected).Sum(i => i.TotalPrice);
                 double rawAll = _splitItems.Sum(i => i.Price * i.MaxQuantity);
-                double propDiscount = (_order.Discount > 0 && rawAll > 0)
-                    ? Math.Round(_order.Discount * (rawSelected / rawAll), 2)
-                    : 0;
-                selectedTotal = Math.Min(_originalTotal, Math.Max(0, Math.Round(rawSelected - propDiscount, 2)));
+                var calc = ComputeSplitFinancials(rawSelected, rawAll);
+                selectedTotal = calc.PaidTotal;
+                splitDiscount = calc.PaidDiscount;
+                remainingTotal = calc.RemainingTotal;
             }
             else if (SplitTabControl.SelectedIndex == 1)
             {
                 // Mode 1: Split by Custom Amount
                 if (CustomAmountTextBox != null && DoubleShoter.Helpers.NumberParser.TryParseDouble(CustomAmountTextBox.Text, out double customVal))
                 {
-                    selectedTotal = Math.Min(customVal, _originalTotal);
+                    double rawAmount = Math.Min(customVal, _originalTotal);
+                    if (_selectedSplitCustomer?.Attachment != null && rawAmount > 0 && _order.Discount <= 0.001)
+                    {
+                        var splitAtt = new OrderLoyaltyAttachment
+                        {
+                            Customer = _selectedSplitCustomer.Attachment.Customer,
+                            SelectedReward = _selectedSplitReward
+                        };
+                        var custBreakdown = LoyaltyService.ComputeCombinedOrderDiscounts(rawAmount, 0, new[] { splitAtt });
+                        splitDiscount = custBreakdown.TotalDiscount;
+                        selectedTotal = custBreakdown.NetTotal;
+                        remainingTotal = Math.Max(0, Math.Round(_originalTotal - rawAmount, 2));
+                    }
+                    else
+                    {
+                        selectedTotal = rawAmount;
+                        remainingTotal = Math.Max(0, Math.Round(_originalTotal - rawAmount, 2));
+                    }
                 }
             }
 
-            double remainingTotal = Math.Max(0, _originalTotal - selectedTotal);
+            if (SplitDiscountTextBlock != null)
+            {
+                if (splitDiscount > 0.001)
+                {
+                    SplitDiscountTextBlock.Text = $"خصم مطبّق على هذا الجزء: -{splitDiscount:F2} ₪";
+                    SplitDiscountTextBlock.Visibility = Visibility.Visible;
+                }
+                else
+                {
+                    SplitDiscountTextBlock.Text = string.Empty;
+                    SplitDiscountTextBlock.Visibility = Visibility.Collapsed;
+                }
+            }
 
             SelectedTotalTextBlock.Text = $"{selectedTotal:F2} ₪";
             RemainingTotalTextBlock.Text = $"{remainingTotal:F2} ₪";
@@ -156,15 +426,11 @@ namespace DoubleShoter.Views
 
                 double rawPaid = paidItemsList.Sum(i => i.Quantity * i.Price);
                 double rawAll = _splitItems.Sum(i => i.Price * i.MaxQuantity);
-                if (_order.Discount > 0 && rawAll > 0)
-                {
-                    paidDiscount = Math.Round(_order.Discount * (rawPaid / rawAll), 2);
-                    if (paidDiscount > _order.Discount) paidDiscount = _order.Discount;
-                }
-
-                paidTotal = Math.Min(_originalTotal, Math.Max(0, Math.Round(rawPaid - paidDiscount, 2)));
-                remainingDiscount = Math.Max(0, Math.Round(_order.Discount - paidDiscount, 2));
-                remainingTotal = Math.Max(0, Math.Round(_originalTotal - paidTotal, 2));
+                var calc = ComputeSplitFinancials(rawPaid, rawAll);
+                paidDiscount = calc.PaidDiscount;
+                paidTotal = calc.PaidTotal;
+                remainingDiscount = calc.RemainingDiscount;
+                remainingTotal = calc.RemainingTotal;
 
                 foreach (var item in _splitItems)
                 {
@@ -209,13 +475,28 @@ namespace DoubleShoter.Views
                     return;
                 }
 
-                paidTotal = Math.Min(paidTotal, _originalTotal);
-                remainingTotal = Math.Max(0, Math.Round(_originalTotal - paidTotal, 2));
-                // Keep existing order discount attached until final payment or reconcile cleanly on final split
-                if (remainingTotal <= 0.01)
+                double rawCustom = Math.Min(paidTotal, _originalTotal);
+                if (_selectedSplitCustomer?.Attachment != null && rawCustom > 0 && _order.Discount <= 0.001)
                 {
-                    paidDiscount = _order.Discount;
-                    remainingDiscount = 0;
+                    var splitAtt = new OrderLoyaltyAttachment
+                    {
+                        Customer = _selectedSplitCustomer.Attachment.Customer,
+                        SelectedReward = _selectedSplitReward
+                    };
+                    var custBreakdown = LoyaltyService.ComputeCombinedOrderDiscounts(rawCustom, 0, new[] { splitAtt });
+                    paidDiscount = custBreakdown.TotalDiscount;
+                    paidTotal = custBreakdown.NetTotal;
+                    remainingTotal = Math.Max(0, Math.Round(_originalTotal - rawCustom, 2));
+                }
+                else
+                {
+                    paidTotal = rawCustom;
+                    remainingTotal = Math.Max(0, Math.Round(_originalTotal - rawCustom, 2));
+                    if (remainingTotal <= 0.01)
+                    {
+                        paidDiscount = _order.Discount;
+                        remainingDiscount = 0;
+                    }
                 }
 
                 // Create a virtual order item for the paid portion
@@ -224,18 +505,18 @@ namespace DoubleShoter.Views
                     ProductId = 0,
                     NameAr = "دفع جزئي من الحساب",
                     Quantity = 1,
-                    Price = paidTotal,
+                    Price = rawCustom,
                     Modifiers = ""
                 });
 
-                // The remaining items are the original items, plus the new negative credit line
+                // The remaining items are the original items, plus the new negative credit line for the gross share settled
                 remainingItemsList = JsonSerializer.Deserialize<List<OrderItem>>(_order.ItemsJson) ?? new List<OrderItem>();
                 remainingItemsList.Add(new OrderItem
                 {
                     ProductId = 0,
                     NameAr = "خصم دفعة جزئية سابقة",
                     Quantity = 1,
-                    Price = -paidTotal,
+                    Price = -rawCustom,
                     Modifiers = ""
                 });
             }
@@ -296,6 +577,54 @@ namespace DoubleShoter.Views
                 );
 
                 int receiptOrderId = newOrderId > 0 ? newOrderId : _order.Id;
+                CompletedEntireOrder = remainingItemsList.Count == 0 || remainingTotal <= 0.01;
+
+                // Award ROMA Club points/stamps & log exact split items for the customer attached to this split portion!
+                var splitCustomerAtt = _selectedSplitCustomer?.Attachment;
+                if (splitCustomerAtt != null)
+                {
+                    CreditedCustomerId = splitCustomerAtt.Customer.Id;
+                    int tableNumForLog = _table.IsTakeaway ? 0 : _table.Number;
+                    long? rewardIdToRedeem = _selectedSplitReward?.Id;
+                    var itemsForLog = paidItemsList.ToList();
+                    double paidForLog = paidTotal;
+                    var scannedAtLog = splitCustomerAtt.ScannedAt;
+                    string splitNote = _table.IsTakeaway
+                        ? $"تقسيم طلب سفري #{_order.Id}"
+                        : $"تقسيم فاتورة طاولة #{_table.Number}";
+
+                    _ = System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var awardRes = await LoyaltyService.Instance.AwardLoyaltyForOrderAsync(
+                                splitCustomerAtt.Customer.Id,
+                                paidForLog,
+                                receiptOrderId,
+                                tableNumForLog,
+                                _cashierName,
+                                rewardIdToRedeem,
+                                itemsForLog,
+                                scannedAtLog,
+                                splitNote);
+
+                            if (awardRes.Ok)
+                            {
+                                Application.Current?.Dispatcher.BeginInvoke(() =>
+                                {
+                                    string msg = awardRes.UnlockedCount > 0
+                                        ? $"مبروك! فتح {splitCustomerAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
+                                        : $"تم تسجيل جزء {splitCustomerAtt.Customer.FullName} ({paidForLog:F2} ₪ | نقاط: {awardRes.NewPoints}) في ملفه بنجاح.";
+                                    ToastManager.ShowSuccess(msg, "ROMA Club");
+                                });
+                            }
+                        }
+                        catch (Exception exSplitLoyalty)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Split loyalty award failed: {exSplitLoyalty.Message}");
+                        }
+                    });
+                }
 
                 // Print receipt for the paid portion (preserving SelectedSize & Note, opening drawer ONLY on Cash)
                 try

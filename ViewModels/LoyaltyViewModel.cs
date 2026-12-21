@@ -36,6 +36,7 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty] private string _searchQuery = string.Empty;
         [ObservableProperty] private int _totalMembersCount = 0;
         [ObservableProperty] private int _totalVisitsSum = 0;
+        [ObservableProperty] private int _totalVipDiscountMembersCount = 0;
 
         partial void OnSearchQueryChanged(string value) => ApplyCustomerFilter();
         partial void OnSelectedCustomerChanged(LoyaltyCustomer? value)
@@ -45,6 +46,8 @@ namespace DoubleShoter.ViewModels
                 EditFullName = value.FullName;
                 EditPhone = value.Phone;
                 EditBirthDate = value.BirthDate ?? string.Empty;
+                EditAutoDiscountType = string.IsNullOrWhiteSpace(value.AutoDiscountType) ? "None" : value.AutoDiscountType;
+                EditAutoDiscountValue = value.AutoDiscountValue;
                 _ = LoadSelectedCustomerDetailsAsync(value.Id);
             }
             else
@@ -52,24 +55,44 @@ namespace DoubleShoter.ViewModels
                 EditFullName = string.Empty;
                 EditPhone = string.Empty;
                 EditBirthDate = string.Empty;
+                EditAutoDiscountType = "None";
+                EditAutoDiscountValue = 0;
                 SelectedCustomerRewards.Clear();
                 SelectedCustomerTransactions.Clear();
+                CustomerFavoriteItems.Clear();
+                PeakAttendancePeriod = "غير محدد بعد";
+                MostFrequentWeekday = "غير محدد بعد";
+                AverageSpendDisplay = "0.00 ₪";
+                FirstVisitDisplay = "لا توجد زيارات بعد";
+                LastScanDisplay = "لا توجد عمليات مسح بعد";
             }
             OnPropertyChanged(nameof(HasSelectedCustomer));
+            OnPropertyChanged(nameof(HasFavoriteItems));
             OnPropertyChanged(nameof(SelectedCustomerTargetLabel));
         }
 
         public bool HasSelectedCustomer => SelectedCustomer != null;
+        public bool HasFavoriteItems => CustomerFavoriteItems.Count > 0;
         public string SelectedCustomerTargetLabel => SelectedCustomer != null
             ? $"الزبون المحدد: {SelectedCustomer.FullName} ({SelectedCustomer.CardCode})"
-            : "لم يتم اختيار زبون محدد";
+            : "لم يتم اختيار زبون محدد من القائمة";
 
-        // Selected Customer Profile & Manual Controls
+        // Selected Customer Profile & VIP Auto-Discount Controls
         [ObservableProperty] private string _editFullName = string.Empty;
         [ObservableProperty] private string _editPhone = string.Empty;
         [ObservableProperty] private string _editBirthDate = string.Empty;
+        [ObservableProperty] private string _editAutoDiscountType = "None";
+        [ObservableProperty] private double _editAutoDiscountValue = 0.0;
         [ObservableProperty] private ObservableCollection<CustomerReward> _selectedCustomerRewards = new();
         [ObservableProperty] private ObservableCollection<LoyaltyTransaction> _selectedCustomerTransactions = new();
+
+        // Selected Customer Attendance & Favorite Drinks Analytics
+        [ObservableProperty] private ObservableCollection<CustomerFavoriteItem> _customerFavoriteItems = new();
+        [ObservableProperty] private string _peakAttendancePeriod = "غير محدد بعد";
+        [ObservableProperty] private string _mostFrequentWeekday = "غير محدد بعد";
+        [ObservableProperty] private string _averageSpendDisplay = "0.00 ₪";
+        [ObservableProperty] private string _firstVisitDisplay = "لا توجد زيارات بعد";
+        [ObservableProperty] private string _lastScanDisplay = "لا توجد عمليات مسح بعد";
 
         // Manual Balance Adjustment
         [ObservableProperty] private int _adjustPointsDelta = 0;
@@ -77,7 +100,7 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty] private string _adjustNotes = string.Empty;
 
         // Grant Manual Gift Form
-        [ObservableProperty] private string _newGiftTitle = "كاسة مجانية خاصة من إدارة روما ☕";
+        [ObservableProperty] private string _newGiftTitle = "كاسة مجانية خاصة من إدارة روما";
         [ObservableProperty] private string _newGiftType = "FreeDrink";
         [ObservableProperty] private double _newGiftValue = 15.0;
         [ObservableProperty] private int _newGiftExpiryDays = 30;
@@ -92,21 +115,52 @@ namespace DoubleShoter.ViewModels
         [ObservableProperty] private ObservableCollection<LoyaltyNotification> _recentNotifications = new();
 
         // Admin-Configurable Loyalty Settings Tab
-        [ObservableProperty] private string _settingMode = "Points";
-        [ObservableProperty] private double _settingCurrencyUnit = 1.0;
-        [ObservableProperty] private double _settingPointsPerCurrency = 1.0;
-        [ObservableProperty] private int _settingPointsTarget = 100;
-        [ObservableProperty] private double _settingStampMinOrder = 10.0;
-        [ObservableProperty] private int _settingStampsTarget = 7;
-        [ObservableProperty] private string _settingAutoRewardType = "FreeDrink";
-        [ObservableProperty] private double _settingAutoRewardValue = 15.0;
-        [ObservableProperty] private string _settingAutoRewardTitle = "كاسة مجانية من ROMA Cafe ☕";
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private string _settingMode = "Points";
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private double _settingCurrencyUnit = 1.0;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private double _settingPointsPerCurrency = 1.0;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private int _settingPointsTarget = 100;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private double _settingStampMinOrder = 10.0;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private int _settingStampsTarget = 7;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private string _settingAutoRewardType = "FreeDrink";
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private double _settingAutoRewardValue = 15.0;
+        [ObservableProperty] [NotifyPropertyChangedFor(nameof(RulesLivePreviewText))] private string _settingAutoRewardTitle = "كاسة مجانية من ROMA Cafe";
         [ObservableProperty] private bool _settingBirthdayEnabled = true;
         [ObservableProperty] private string _settingBirthdayRewardType = "FreeDrink";
         [ObservableProperty] private double _settingBirthdayRewardValue = 20.0;
-        [ObservableProperty] private string _settingBirthdayRewardTitle = "🎂 هدية عيد ميلادك من ROMA Cafe!";
+        [ObservableProperty] private string _settingBirthdayRewardTitle = "هدية عيد ميلادك من ROMA Cafe!";
         [ObservableProperty] private int _settingInactivityDays = 14;
         [ObservableProperty] private string _settingInactivityMessage = string.Empty;
+
+        public string RulesLivePreviewText
+        {
+            get
+            {
+                var sample = new LoyaltySettings
+                {
+                    Mode = SettingMode,
+                    CurrencyUnit = Math.Max(0.1, SettingCurrencyUnit),
+                    PointsPerCurrency = Math.Max(0, SettingPointsPerCurrency),
+                    PointsTarget = Math.Max(1, SettingPointsTarget),
+                    StampMinOrder = Math.Max(0, SettingStampMinOrder),
+                    StampsTarget = Math.Max(1, SettingStampsTarget)
+                };
+                var calc = LoyaltyService.CalculateEarnedLoyalty(sample, 30.0);
+                var parts = new List<string>();
+                if (SettingMode == "Points" || SettingMode == "Both")
+                    parts.Add($"+{calc.PointsEarned} نقطة (والمكافأة عند {sample.PointsTarget} نقطة)");
+                if (SettingMode == "Stamps" || SettingMode == "Both")
+                    parts.Add($"+{calc.StampsEarned} ختم (والمكافأة عند {sample.StampsTarget} أختام)");
+                string title = string.IsNullOrWhiteSpace(SettingAutoRewardTitle) ? "المكافأة التلقائية" : SettingAutoRewardTitle.Trim();
+                return $"مثال حي: فاتورة بقيمة 30 ₪ تمنح الزبون {string.Join(" و ", parts)} ← ثم تفتح له تلقائياً: «{title}».";
+            }
+        }
+
+        public List<KeyLabelOption> AutoDiscountTypes { get; } = new()
+        {
+            new() { Key = "None", Label = "بدون خصم تلقائي" },
+            new() { Key = "Percent", Label = "خصم نسبة مئوية (%) على كل طلب" },
+            new() { Key = "Fixed", Label = "خصم مبلغ ثابت (₪) على كل طلب" }
+        };
 
         public List<KeyLabelOption> LoyaltyModes { get; } = new()
         {
@@ -117,18 +171,18 @@ namespace DoubleShoter.ViewModels
 
         public List<KeyLabelOption> RewardTypes { get; } = new()
         {
-            new() { Key = "FreeDrink", Label = "☕ مشروب / كاسة مجانية (حد أقصى ₪)" },
-            new() { Key = "PercentDiscount", Label = "🏷️ خصم نسبة مئوية (%)" },
-            new() { Key = "FixedDiscount", Label = "💰 خصم مبلغ ثابت (₪)" },
-            new() { Key = "CustomGift", Label = "🎁 هدية مخصصة (بقيمة ₪)" }
+            new() { Key = "FreeDrink", Label = "مشروب / كاسة مجانية (حد أقصى ₪)" },
+            new() { Key = "PercentDiscount", Label = "خصم نسبة مئوية (%)" },
+            new() { Key = "FixedDiscount", Label = "خصم مبلغ ثابت (₪)" },
+            new() { Key = "CustomGift", Label = "هدية مخصصة (بقيمة ₪)" }
         };
 
         public List<KeyLabelOption> NotificationTypes { get; } = new()
         {
-            new() { Key = "Offer", Label = "🔥 عرض خاص" },
-            new() { Key = "Reward", Label = "🎁 هدية / مكافأة" },
-            new() { Key = "Reminder", Label = "⏰ تذكير زيارة" },
-            new() { Key = "General", Label = "📢 إعلان عام" }
+            new() { Key = "Offer", Label = "عرض خاص" },
+            new() { Key = "Reward", Label = "هدية / مكافأة" },
+            new() { Key = "Reminder", Label = "تذكير زيارة" },
+            new() { Key = "General", Label = "إعلان عام" }
         };
 
         public LoyaltyViewModel(MainViewModel mainViewModel, long? initialCustomerId = null)
@@ -136,6 +190,12 @@ namespace DoubleShoter.ViewModels
             _mainViewModel = mainViewModel;
             _initialCustomerId = initialCustomerId;
             _ = LoadAllAsync();
+        }
+
+        [RelayCommand]
+        private void ClearSearchQuery()
+        {
+            SearchQuery = string.Empty;
         }
 
         [RelayCommand]
@@ -149,19 +209,29 @@ namespace DoubleShoter.ViewModels
             {
                 var customersTask = LoyaltyService.Instance.GetAllCustomersAsync();
                 var settingsTask = LoyaltyService.Instance.GetSettingsAsync();
-                var notifsTask = LoyaltyService.Instance.GetRecentNotificationsAsync(40);
+                var notifsTask = LoyaltyService.Instance.GetRecentNotificationsAsync(50);
 
                 await Task.WhenAll(customersTask, settingsTask, notifsTask);
 
                 _allCustomers = await customersTask;
                 TotalMembersCount = _allCustomers.Count;
                 TotalVisitsSum = _allCustomers.Sum(c => c.TotalVisits);
+                TotalVipDiscountMembersCount = _allCustomers.Count(c => c.HasAutoDiscount);
                 ApplyCustomerFilter();
 
                 var settings = await settingsTask;
                 ApplySettingsToUi(settings);
 
-                RecentNotifications = new ObservableCollection<LoyaltyNotification>(await notifsTask);
+                var nameById = _allCustomers.ToDictionary(c => c.Id, c => c.FullName);
+                var notifs = await notifsTask;
+                foreach (var n in notifs)
+                {
+                    if (n.CustomerId.HasValue && nameById.TryGetValue(n.CustomerId.Value, out var name))
+                    {
+                        n.ResolvedCustomerName = name;
+                    }
+                }
+                RecentNotifications = new ObservableCollection<LoyaltyNotification>(notifs);
 
                 long? targetId = _initialCustomerId ?? SelectedCustomer?.Id;
                 if (targetId.HasValue)
@@ -174,11 +244,11 @@ namespace DoubleShoter.ViewModels
                     SelectedCustomer = Customers[0];
                 }
 
-                StatusBanner = $"تم تحميل {TotalMembersCount} عضواً في ROMA Club بنجاح.";
+                StatusBanner = $"تم تحميل {TotalMembersCount} عضواً في ROMA Club بنجاح — المزامنة السحابية جاهزة.";
             }
             catch (Exception ex)
             {
-                StatusBanner = $"⚠️ تعذر الاتصال بسحابة الزبائن: {ex.Message}";
+                StatusBanner = $"تعذر الاتصال بسحابة الزبائن: {ex.Message}";
                 ToastManager.ShowWarning(StatusBanner, "سجل الزبائن");
             }
             finally
@@ -221,6 +291,15 @@ namespace DoubleShoter.ViewModels
 
                 SelectedCustomerRewards = new ObservableCollection<CustomerReward>(detail.Rewards);
                 SelectedCustomerTransactions = new ObservableCollection<LoyaltyTransaction>(detail.Transactions);
+
+                var analytics = LoyaltyService.AnalyzeCustomerProfile(detail.Transactions);
+                CustomerFavoriteItems = new ObservableCollection<CustomerFavoriteItem>(analytics.TopItems);
+                PeakAttendancePeriod = analytics.PeakAttendancePeriod;
+                MostFrequentWeekday = analytics.MostFrequentWeekday;
+                AverageSpendDisplay = $"{analytics.AverageSpendPerVisit:F2} ₪";
+                FirstVisitDisplay = analytics.FirstVisitDisplay;
+                LastScanDisplay = analytics.LastScanDisplay;
+                OnPropertyChanged(nameof(HasFavoriteItems));
             }
             catch { }
         }
@@ -245,6 +324,54 @@ namespace DoubleShoter.ViewModels
         }
 
         [RelayCommand]
+        private async Task ApplyQuickAutoDiscountPresetAsync(string? preset)
+        {
+            if (SelectedCustomer == null || string.IsNullOrWhiteSpace(preset)) return;
+            var parts = preset.Split(':');
+            if (parts.Length != 2) return;
+
+            string type = parts[0].Trim();
+            if (!double.TryParse(parts[1], System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out double val))
+                val = 0;
+
+            EditAutoDiscountType = type;
+            EditAutoDiscountValue = val;
+            await SaveCustomerAutoDiscountAsync();
+        }
+
+        [RelayCommand]
+        private async Task SaveCustomerAutoDiscountAsync()
+        {
+            if (SelectedCustomer == null) return;
+            if (EditAutoDiscountType == "Percent" && (EditAutoDiscountValue <= 0 || EditAutoDiscountValue > 100))
+            {
+                MessageBox.Show("نسبة الخصم الدائم يجب أن تكون بين 1% و 100%.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+            if (EditAutoDiscountType == "Fixed" && EditAutoDiscountValue <= 0)
+            {
+                MessageBox.Show("مبلغ الخصم الثابت يجب أن يكون أكبر من الصفر.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
+
+            bool ok = await LoyaltyService.Instance.UpdateCustomerAutoDiscountAsync(
+                SelectedCustomer.Id, EditAutoDiscountType, EditAutoDiscountValue);
+
+            if (ok)
+            {
+                string label = EditAutoDiscountType == "Percent"
+                    ? $"خصم دائم {EditAutoDiscountValue:0.##}%"
+                    : (EditAutoDiscountType == "Fixed" ? $"خصم دائم {EditAutoDiscountValue:0.##} ₪" : "إلغاء الخصم الدائم");
+                ToastManager.ShowSuccess($"تم حفظ ({label}) للزبون {SelectedCustomer.FullName} — سيُطبّق تلقائياً عند كل مسح!", "الخصم الدائم");
+                await LoadAllAsync();
+            }
+            else
+            {
+                ToastManager.ShowWarning("تعذر حفظ الخصم الدائم حالياً.", "الخصم الدائم");
+            }
+        }
+
+        [RelayCommand]
         private async Task SaveCustomerProfileAsync()
         {
             if (SelectedCustomer == null) return;
@@ -261,10 +388,11 @@ namespace DoubleShoter.ViewModels
                 return;
             }
 
-            bool ok = await LoyaltyService.Instance.UpdateCustomerProfileAsync(SelectedCustomer.Id, EditFullName, EditPhone, cleanBirth);
+            bool ok = await LoyaltyService.Instance.UpdateCustomerProfileAsync(
+                SelectedCustomer.Id, EditFullName, EditPhone, cleanBirth, EditAutoDiscountType, EditAutoDiscountValue);
             if (ok)
             {
-                ToastManager.ShowSuccess("تم تحديث بيانات الزبون بنجاح!", "سجل الزبائن");
+                ToastManager.ShowSuccess("تم تحديث بيانات الزبون وخصمه الدائم بنجاح!", "سجل الزبائن");
                 await LoadAllAsync();
             }
             else
@@ -411,7 +539,7 @@ namespace DoubleShoter.ViewModels
                     NotifTitle = string.Empty;
                     NotifBody = string.Empty;
                     ToastManager.ShowSuccess(msg, "إرسال إشعار");
-                    RecentNotifications = new ObservableCollection<LoyaltyNotification>(await LoyaltyService.Instance.GetRecentNotificationsAsync(40));
+                    await ReloadNotificationsWithNamesAsync();
                 }
                 else
                 {
@@ -424,6 +552,18 @@ namespace DoubleShoter.ViewModels
             }
         }
 
+        private async Task ReloadNotificationsWithNamesAsync()
+        {
+            var nameById = _allCustomers.ToDictionary(c => c.Id, c => c.FullName);
+            var notifs = await LoyaltyService.Instance.GetRecentNotificationsAsync(50);
+            foreach (var n in notifs)
+            {
+                if (n.CustomerId.HasValue && nameById.TryGetValue(n.CustomerId.Value, out var name))
+                    n.ResolvedCustomerName = name;
+            }
+            RecentNotifications = new ObservableCollection<LoyaltyNotification>(notifs);
+        }
+
         [RelayCommand]
         private async Task RunBirthdayCheckNowAsync()
         {
@@ -433,7 +573,7 @@ namespace DoubleShoter.ViewModels
                 var (bdayCount, _) = await LoyaltyService.Instance.RunAutomatedRemindersAsync(sendInactivityReminders: false);
                 ToastManager.ShowInfo(
                     bdayCount > 0
-                        ? $"🎂 تم إصدار وإرسال {bdayCount} هدية عيد ميلاد للزبائن الذين يصادف عيد ميلادهم اليوم!"
+                        ? $"تم إصدار وإرسال {bdayCount} هدية عيد ميلاد للزبائن الذين يصادف عيد ميلادهم اليوم!"
                         : "لا يوجد زبائن يصادف عيد ميلادهم اليوم (أو تم إرسال هداياهم مسبقاً هذا العام).",
                     "هدايا أعياد الميلاد");
                 await LoadAllAsync();
@@ -463,7 +603,7 @@ namespace DoubleShoter.ViewModels
                 ToastManager.ShowSuccess(
                     $"تم إرسال تذكير زيارة إلى {inactiveCount} زبون غائب" + (bdayCount > 0 ? $" + {bdayCount} هدية عيد ميلاد!" : "!"),
                     "التذكيرات التلقائية");
-                RecentNotifications = new ObservableCollection<LoyaltyNotification>(await LoyaltyService.Instance.GetRecentNotificationsAsync(40));
+                await ReloadNotificationsWithNamesAsync();
             }
             finally
             {
@@ -482,7 +622,7 @@ namespace DoubleShoter.ViewModels
 
             if (SettingCurrencyUnit <= 0 || SettingPointsTarget <= 0 || SettingStampsTarget <= 0)
             {
-                MessageBox.Show("يرجى إدخال أرقام صحيحة موجبة في معادلة الاحتساب والأهداف.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show("يرجى إدخال قيم صحيحة أكبر من الصفر لمعادلات النقاط والأختام.", "تنبيه", MessageBoxButton.OK, MessageBoxImage.Warning);
                 return;
             }
 
@@ -511,11 +651,11 @@ namespace DoubleShoter.ViewModels
                 bool ok = await LoyaltyService.Instance.SaveSettingsAsync(settings);
                 if (ok)
                 {
-                    ToastManager.ShowSuccess("تم حفظ قواعد نظام الولاء وتحديثها فوراً على السحابة وتطبيق الزبائن!", "إعدادات الولاء");
+                    ToastManager.ShowSuccess("تم حفظ قواعد الاحتساب وتحديث جميع أجهزة الكاشير وتطبيق الزبائن فوراً!", "قواعد الولاء");
                 }
                 else
                 {
-                    ToastManager.ShowWarning("تعذر حفظ إعدادات الولاء على السحابة.", "إعدادات الولاء");
+                    ToastManager.ShowWarning("تعذر حفظ الإعدادات على السحابة.", "قواعد الولاء");
                 }
             }
             finally

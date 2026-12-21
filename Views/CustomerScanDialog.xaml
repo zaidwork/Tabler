@@ -84,6 +84,14 @@
                         </Grid>
                     </Border>
 
+                    <!-- VIP Permanent Automatic Discount Banner (Shown whenever customer has VIP discount!) -->
+                    <Border x:Name="VipAutoDiscountBanner" Background="#E8F5E9" BorderBrush="#2D6A4F" BorderThickness="1.5" CornerRadius="10" Padding="12,9" Margin="0,0,0,12" Visibility="Collapsed">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <materialDesign:PackIcon Kind="TagCheck" Width="20" Height="20" Foreground="#1E5631" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="VipAutoDiscountText" Text="" FontSize="13" FontWeight="Bold" Foreground="#1E5631" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Points & Stamps Balances -->
                     <Grid Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
@@ -119,7 +127,9 @@
 
                             <TextBlock x:Name="NoRewardsText" Text="لا توجد هدايا جاهزة للاستخدام حالياً — سيتم إضافة نقاط/أختام هذه الفاتورة تلقائياً عند الدفع." FontSize="12" Foreground="#666" Visibility="Collapsed" Margin="0,0,0,4"/>
 
-                            <ComboBox x:Name="RewardsCombo" Height="42" DisplayMemberPath="DisplayLabel" Visibility="Collapsed"/>
+                            <Border x:Name="RewardsComboBorder" Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="42" Visibility="Collapsed">
+                                <ComboBox x:Name="RewardsCombo" Height="40" DisplayMemberPath="DisplayLabel" Background="Transparent" BorderThickness="0" Padding="10,4"/>
+                            </Border>
                         </StackPanel>
                     </Border>
 
@@ -130,7 +140,9 @@
                                 <materialDesign:PackIcon Kind="TableFurniture" Width="18" Height="18" Foreground="#1E5631" Margin="0,0,6,0" VerticalAlignment="Center"/>
                                 <TextBlock Text="اختر الطاولة أو الطلب السفري لربط الزبون بها:" FontSize="13" FontWeight="Bold" Foreground="#1E5631" VerticalAlignment="Center"/>
                             </StackPanel>
-                            <ComboBox x:Name="TargetOrderCombo" Height="42" DisplayMemberPath="DisplayLabel"/>
+                            <Border Background="White" CornerRadius="8" BorderBrush="#B7DFB9" BorderThickness="1" Height="42">
+                                <ComboBox x:Name="TargetOrderCombo" Height="40" DisplayMemberPath="DisplayLabel" Background="Transparent" BorderThickness="0" Padding="10,4"/>
+                            </Border>
                         </StackPanel>
                     </Border>
                 </StackPanel>

@@ -1055,8 +1055,7 @@
                                         
                                         <TextBlock Text="الصلاحيات (النوع):" FontSize="13" FontWeight="Bold" Margin="0,0,0,6" Foreground="{StaticResource CoffeeDeepBrush}"/>
                                         <ComboBox SelectedValue="{Binding UserRole}" SelectedValuePath="Tag" Height="38" Margin="0,0,0,15">
-                                            <ComboBoxItem Content="جارسون (Waiter)" Tag="Waiter" IsSelected="True"/>
-                                            <ComboBoxItem Content="كاشير (Cashier)" Tag="Cashier"/>
+                                            <ComboBoxItem Content="كاشير (Cashier)" Tag="Cashier" IsSelected="True"/>
                                             <ComboBoxItem Content="مدير النظام (Admin)" Tag="Admin"/>
                                         </ComboBox>
                                         
@@ -1600,7 +1599,7 @@
                                     <TextBlock Text="⚙️ عناصر وبيانات الفاتورة والإطارات" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,12"/>
 
                                     <WrapPanel Orientation="Horizontal" Margin="0,0,0,10">
-                                        <CheckBox IsChecked="{Binding ShowReceiptBadge}" Content="إظهار شارة رأس الفاتورة البارزة (مثل فواتير الجارسون)" FontSize="13" FontWeight="Bold" Margin="0,0,20,10" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                        <CheckBox IsChecked="{Binding ShowReceiptBadge}" Content="إظهار شارة رأس الفاتورة البارزة في الفاتورة الحرارية" FontSize="13" FontWeight="Bold" Margin="0,0,20,10" Foreground="{StaticResource CoffeeDeepBrush}"/>
                                         <CheckBox IsChecked="{Binding ShowCashierName}" Content="اسم الكاشير" FontSize="13" FontWeight="Bold" Margin="0,0,20,10" Foreground="{StaticResource CoffeeDarkTextBrush}"/>
                                         <CheckBox IsChecked="{Binding ShowTableNumber}" Content="رقم الطاولة" FontSize="13" FontWeight="Bold" Margin="0,0,20,10" Foreground="{StaticResource CoffeeDarkTextBrush}"/>
                                         <CheckBox IsChecked="{Binding ShowOrderNumber}" Content="رقم الطلب" FontSize="13" FontWeight="Bold" Margin="0,0,20,10" Foreground="{StaticResource CoffeeDarkTextBrush}"/>

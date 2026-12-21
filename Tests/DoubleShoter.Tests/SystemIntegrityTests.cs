@@ -1119,5 +1119,137 @@ namespace DoubleShoter.Tests
             var fixedAmt = new DoubleShoter.Models.CustomerReward { RewardType = "FixedDiscount", RewardValue = 50.0 };
             Assert.Equal(30.0, DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(fixedAmt, 30.0), 2);
         }
+
+        [Fact]
+        public void ComputeCombinedOrderDiscounts_AppliesCustomerAutoDiscount_PreventsDoubleStacking_AndCapsSafely()
+        {
+            var vip15 = new DoubleShoter.Models.LoyaltyCustomer { Id = 1, FullName = "أحمد", AutoDiscountType = "Percent", AutoDiscountValue = 15.0 };
+            var vip10 = new DoubleShoter.Models.LoyaltyCustomer { Id = 2, FullName = "سارة", AutoDiscountType = "Percent", AutoDiscountValue = 10.0 };
+            var fixed8 = new DoubleShoter.Models.LoyaltyCustomer { Id = 3, FullName = "رامي", AutoDiscountType = "Fixed", AutoDiscountValue = 8.0 };
+            var rewardCoupon = new DoubleShoter.Models.CustomerReward { Id = 10, Title = "كاسة مجانية", RewardType = "FreeDrink", RewardValue = 12.0 };
+
+            // 1. Single customer with 15% permanent VIP discount on 100 ILS order -> 15 ILS auto discount, net 85 ILS
+            var b1 = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                subtotal: 100.0,
+                manualDiscount: 0,
+                attachments: new[] { new DoubleShoter.Models.OrderLoyaltyAttachment { Customer = vip15 } });
+            Assert.Equal(15.0, b1.AutoDiscount, 2);
+            Assert.Equal(0.0, b1.RewardDiscount, 2);
+            Assert.Equal(15.0, b1.TotalDiscount, 2);
+            Assert.Equal(85.0, b1.NetTotal, 2);
+
+            // 2. Adding items dynamically increases subtotal to 200 ILS -> auto discount recalculates cleanly to 30 ILS!
+            var b2 = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                subtotal: 200.0,
+                manualDiscount: 0,
+                attachments: new[] { new DoubleShoter.Models.OrderLoyaltyAttachment { Customer = vip15 } });
+            Assert.Equal(30.0, b2.AutoDiscount, 2);
+            Assert.Equal(170.0, b2.NetTotal, 2);
+
+            // 3. Multiple VIP cards on SAME unsplit table -> applies ONLY highest single VIP auto-discount (15%, NOT 15%+10%=25%!)
+            var bMulti = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                subtotal: 100.0,
+                manualDiscount: 5.0,
+                attachments: new[]
+                {
+                    new DoubleShoter.Models.OrderLoyaltyAttachment { Customer = vip15, SelectedReward = rewardCoupon },
+                    new DoubleShoter.Models.OrderLoyaltyAttachment { Customer = vip10 }
+                });
+            Assert.Equal(15.0, bMulti.AutoDiscount, 2);
+            Assert.Equal(12.0, bMulti.RewardDiscount, 2);
+            Assert.Equal(5.0, bMulti.ManualDiscount, 2);
+            Assert.Equal(32.0, bMulti.TotalDiscount, 2);
+            Assert.Equal(68.0, bMulti.NetTotal, 2);
+
+            // 4. Fixed auto-discount + reward larger than small subtotal MUST cap cleanly at subtotal (never negative!)
+            var bCap = DoubleShoter.Services.LoyaltyService.ComputeCombinedOrderDiscounts(
+                subtotal: 10.0,
+                manualDiscount: 5.0,
+                attachments: new[] { new DoubleShoter.Models.OrderLoyaltyAttachment { Customer = fixed8, SelectedReward = rewardCoupon } });
+            Assert.Equal(8.0, bCap.AutoDiscount, 2);
+            Assert.Equal(2.0, bCap.RewardDiscount, 2);
+            Assert.Equal(0.0, bCap.ManualDiscount, 2);
+            Assert.Equal(10.0, bCap.TotalDiscount, 2);
+            Assert.Equal(0.0, bCap.NetTotal, 2);
+        }
+
+        [Fact]
+        public void OrderLoyaltyRegistry_SupportsMultipleCardsPerTable_SurvivesNavigation_AndMigratesOnMerge()
+        {
+            const int orderA = 99001;
+            const int orderB = 99002;
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.DetachAll(orderA);
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.DetachAll(orderB);
+
+            var c1 = new DoubleShoter.Models.LoyaltyCustomer { Id = 101, FullName = "زيد", CardCode = "RM-101010", AutoDiscountType = "Percent", AutoDiscountValue = 10 };
+            var c2 = new DoubleShoter.Models.LoyaltyCustomer { Id = 102, FullName = "ليلى", CardCode = "RM-202020", AutoDiscountType = "Fixed", AutoDiscountValue = 5 };
+
+            // Attach two cards to same table (orderA) and verify deduplication on re-scan
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.Attach(orderA, c1, null, manualDiscountBaseline: 2.0);
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.Attach(orderA, c2, null, manualDiscountBaseline: 2.0);
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.Attach(orderA, c1, new DoubleShoter.Models.CustomerReward { Id = 7, Title = "كاسة", RewardType = "FreeDrink", RewardValue = 12 }, manualDiscountBaseline: 2.0);
+
+            var listA = DoubleShoter.Helpers.OrderLoyaltyRegistry.GetAttachments(orderA);
+            Assert.Equal(2, listA.Count);
+            Assert.Equal(7, listA.First(a => a.Customer.Id == 101).SelectedReward?.Id);
+
+            // Merge orderA into orderB -> attachments migrate cleanly without losing customers
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.MigrateOrder(orderA, orderB);
+            Assert.Empty(DoubleShoter.Helpers.OrderLoyaltyRegistry.GetAttachments(orderA));
+            Assert.Equal(2, DoubleShoter.Helpers.OrderLoyaltyRegistry.GetAttachments(orderB).Count);
+
+            // Detach one card individually
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.DetachCustomer(orderB, 101);
+            Assert.Single(DoubleShoter.Helpers.OrderLoyaltyRegistry.GetAttachments(orderB));
+            Assert.Equal(102, DoubleShoter.Helpers.OrderLoyaltyRegistry.GetAttachments(orderB)[0].Customer.Id);
+
+            DoubleShoter.Helpers.OrderLoyaltyRegistry.DetachAll(orderB);
+        }
+
+        [Fact]
+        public void BuildOrderItemsSnapshot_AndAnalyzeCustomerProfile_ExtractsFavoriteDrinksAndAttendanceTimes()
+        {
+            var items = new[]
+            {
+                new DoubleShoter.Models.OrderItem { ProductId = 1, NameAr = "آيس لاتيه", SelectedSize = "L", Quantity = 2, Price = 15.0 },
+                new DoubleShoter.Models.OrderItem { ProductId = 2, NameAr = "أرجيلة تفاحتين", Quantity = 1, Price = 18.0 },
+                new DoubleShoter.Models.OrderItem { ProductId = 0, NameAr = "خصم دفعة جزئية سابقة", Quantity = 1, Price = -10.0 } // virtual row excluded!
+            };
+
+            var (snapshot, summary) = DoubleShoter.Services.LoyaltyService.BuildOrderItemsSnapshot(items);
+            Assert.Equal(2, snapshot.Count);
+            Assert.Contains("2× آيس لاتيه (L)", summary);
+            Assert.Contains("1× أرجيلة تفاحتين", summary);
+            Assert.DoesNotContain("دفعة جزئية", summary);
+
+            // Build 3 historical visit transactions to verify favorite items & peak attendance analytics
+            string json1 = System.Text.Json.JsonSerializer.Serialize(snapshot);
+            var txList = new[]
+            {
+                new DoubleShoter.Models.LoyaltyTransaction
+                {
+                    TxType = "OrderEarn",
+                    OrderTotal = 48.0,
+                    ItemsJsonRaw = json1,
+                    ScannedAt = new DateTimeOffset(2026, 12, 18, 20, 15, 0, TimeSpan.FromHours(2)),
+                    CreatedAt = new DateTimeOffset(2026, 12, 18, 20, 45, 0, TimeSpan.FromHours(2))
+                },
+                new DoubleShoter.Models.LoyaltyTransaction
+                {
+                    TxType = "OrderEarn",
+                    OrderTotal = 30.0,
+                    ItemsJsonRaw = json1,
+                    ScannedAt = new DateTimeOffset(2026, 12, 20, 19, 30, 0, TimeSpan.FromHours(2)),
+                    CreatedAt = new DateTimeOffset(2026, 12, 20, 20, 10, 0, TimeSpan.FromHours(2))
+                }
+            };
+
+            var analytics = DoubleShoter.Services.LoyaltyService.AnalyzeCustomerProfile(txList);
+            Assert.Equal(2, analytics.TopItems.Count);
+            Assert.Equal("آيس لاتيه", analytics.TopItems[0].ItemName);
+            Assert.Equal(4, analytics.TopItems[0].TotalQuantity);
+            Assert.Equal(39.0, analytics.AverageSpendPerVisit, 2);
+            Assert.Contains("مساءً", analytics.PeakAttendancePeriod);
+        }
     }
 }

@@ -166,6 +166,228 @@ namespace DoubleShoter.Services
             };
         }
 
+        /// <summary>
+        /// Computes a customer's permanent VIP automatic discount (Percent or Fixed) safely capped at subtotal.
+        /// </summary>
+        public static double CalculateCustomerAutoDiscount(LoyaltyCustomer? customer, double orderSubtotal)
+        {
+            if (customer == null || !double.IsFinite(orderSubtotal) || orderSubtotal <= 0) return 0;
+            double val = customer.AutoDiscountValue;
+            if (!double.IsFinite(val) || val <= 0) return 0;
+
+            return (customer.AutoDiscountType ?? "None").Trim() switch
+            {
+                "Percent" => Math.Round(Math.Min(orderSubtotal, orderSubtotal * Math.Min(100.0, val) / 100.0), 2),
+                "Fixed" => Math.Round(Math.Min(orderSubtotal, val), 2),
+                _ => 0
+            };
+        }
+
+        /// <summary>
+        /// Pure, deterministic order discount calculator:
+        /// 1) Applies the single highest permanent VIP auto-discount among attached cards (never stacks two VIP auto-discounts on one bill!).
+        /// 2) Applies each explicitly chosen one-time reward/gift sequentially against the remaining subtotal.
+        /// 3) Preserves any cashier manual discount capped cleanly at what remains.
+        /// Guarantees 0 &lt;= TotalDiscount &lt;= subtotal and NetTotal == subtotal - TotalDiscount.
+        /// </summary>
+        public static OrderDiscountBreakdown ComputeCombinedOrderDiscounts(
+            double subtotal,
+            double manualDiscount,
+            IReadOnlyList<OrderLoyaltyAttachment>? attachments)
+        {
+            if (!double.IsFinite(subtotal) || subtotal <= 0)
+            {
+                return new OrderDiscountBreakdown(0, 0, 0, 0, 0, string.Empty);
+            }
+
+            double cleanSubtotal = Math.Round(subtotal, 2);
+            double autoDiscount = 0;
+            string autoCustomerName = string.Empty;
+
+            if (attachments != null && attachments.Count > 0)
+            {
+                foreach (var att in attachments)
+                {
+                    double candidate = CalculateCustomerAutoDiscount(att.Customer, cleanSubtotal);
+                    if (candidate > autoDiscount)
+                    {
+                        autoDiscount = candidate;
+                        autoCustomerName = att.Customer.FullName;
+                    }
+                }
+            }
+
+            double remaining = Math.Max(0, Math.Round(cleanSubtotal - autoDiscount, 2));
+            double rewardDiscount = 0;
+
+            if (attachments != null && attachments.Count > 0 && remaining > 0)
+            {
+                foreach (var att in attachments)
+                {
+                    if (att.SelectedReward == null || remaining <= 0) continue;
+                    double rDisc = CalculateRewardDiscount(att.SelectedReward, remaining);
+                    if (rDisc > 0)
+                    {
+                        att.RewardDiscountAmount = rDisc;
+                        rewardDiscount = Math.Round(rewardDiscount + rDisc, 2);
+                        remaining = Math.Max(0, Math.Round(remaining - rDisc, 2));
+                    }
+                }
+            }
+
+            double cleanManual = double.IsFinite(manualDiscount) && manualDiscount > 0
+                ? Math.Round(Math.Min(remaining, manualDiscount), 2)
+                : 0;
+
+            double totalDiscount = Math.Round(Math.Min(cleanSubtotal, autoDiscount + rewardDiscount + cleanManual), 2);
+            double netTotal = Math.Round(Math.Max(0, cleanSubtotal - totalDiscount), 2);
+
+            return new OrderDiscountBreakdown(cleanManual, autoDiscount, rewardDiscount, totalDiscount, netTotal, autoCustomerName);
+        }
+
+        /// <summary>
+        /// Builds a clean serialized snapshot + concise Arabic summary of purchased drinks/items for customer visit history.
+        /// Excludes virtual partial-payment credit rows (ProductId &lt;= 0).
+        /// </summary>
+        public static (List<LoyaltyPurchasedItem> Items, string Summary) BuildOrderItemsSnapshot(IEnumerable<OrderItem>? items)
+        {
+            var result = new List<LoyaltyPurchasedItem>();
+            if (items == null) return (result, string.Empty);
+
+            foreach (var item in items)
+            {
+                if (item == null || item.ProductId <= 0 || item.Quantity <= 0 || string.IsNullOrWhiteSpace(item.NameAr))
+                    continue;
+
+                result.Add(new LoyaltyPurchasedItem
+                {
+                    Name = item.NameAr.Trim(),
+                    Size = (item.SelectedSize ?? string.Empty).Trim(),
+                    Quantity = item.Quantity,
+                    UnitPrice = Math.Round(Math.Max(0, item.Price), 2)
+                });
+            }
+
+            string summary = string.Join("، ", result.Select(i =>
+                string.IsNullOrWhiteSpace(i.Size)
+                    ? $"{i.Quantity}× {i.Name}"
+                    : $"{i.Quantity}× {i.Name} ({i.Size})"));
+
+            if (summary.Length > 480) summary = summary[..477] + "...";
+            return (result, summary);
+        }
+
+        /// <summary>
+        /// Computes favorite drinks/food items, peak attendance time-of-day, most frequent weekday,
+        /// and average spend per visit from a customer's transaction ledger.
+        /// </summary>
+        public static CustomerConsumptionAnalytics AnalyzeCustomerProfile(IReadOnlyList<LoyaltyTransaction>? transactions)
+        {
+            if (transactions == null || transactions.Count == 0)
+            {
+                return new CustomerConsumptionAnalytics(
+                    new List<CustomerFavoriteItem>(),
+                    "غير محدد بعد",
+                    "غير محدد بعد",
+                    0,
+                    "لا توجد زيارات بعد",
+                    "لا توجد عمليات مسح بعد");
+            }
+
+            var visits = transactions.Where(t => string.Equals(t.TxType, "OrderEarn", StringComparison.OrdinalIgnoreCase)).ToList();
+            var itemStats = new Dictionary<string, (int Qty, int Orders, double Spent)>(StringComparer.OrdinalIgnoreCase);
+            var periodCounts = new Dictionary<string, int>();
+            var dayCounts = new Dictionary<DayOfWeek, int>();
+            double totalOrderSpend = 0;
+            int spendVisitCount = 0;
+
+            foreach (var tx in visits)
+            {
+                if (tx.OrderTotal > 0)
+                {
+                    totalOrderSpend += tx.OrderTotal;
+                    spendVisitCount++;
+                }
+
+                var dt = tx.EffectiveAttendanceTime?.ToLocalTime();
+                if (dt.HasValue)
+                {
+                    string period = dt.Value.Hour switch
+                    {
+                        >= 6 and < 12 => "صباحاً (6 ص - 12 ظ)",
+                        >= 12 and < 17 => "بعد الظهر (12 ظ - 5 م)",
+                        >= 17 and < 22 => "مساءً (5 م - 10 م)",
+                        _ => "سهرة ليلية (10 م - 6 ص)"
+                    };
+                    periodCounts[period] = periodCounts.TryGetValue(period, out int pc) ? pc + 1 : 1;
+                    dayCounts[dt.Value.DayOfWeek] = dayCounts.TryGetValue(dt.Value.DayOfWeek, out int dc) ? dc + 1 : 1;
+                }
+
+                try
+                {
+                    string rawJson = tx.ItemsJsonRaw;
+                    if (!string.IsNullOrWhiteSpace(rawJson) && rawJson != "[]")
+                    {
+                        var purchased = JsonSerializer.Deserialize<List<LoyaltyPurchasedItem>>(rawJson, JsonOptions);
+                        if (purchased != null)
+                        {
+                            var seenInThisVisit = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                            foreach (var p in purchased)
+                            {
+                                if (string.IsNullOrWhiteSpace(p.Name)) continue;
+                                string key = p.Name.Trim();
+                                itemStats.TryGetValue(key, out var cur);
+                                int nextOrders = cur.Orders + (seenInThisVisit.Add(key) ? 1 : 0);
+                                itemStats[key] = (cur.Qty + Math.Max(1, p.Quantity), nextOrders, Math.Round(cur.Spent + p.LineTotal, 2));
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
+
+            var topItems = itemStats
+                .OrderByDescending(kv => kv.Value.Qty)
+                .ThenByDescending(kv => kv.Value.Spent)
+                .Take(6)
+                .Select(kv => new CustomerFavoriteItem(kv.Key, kv.Value.Qty, kv.Value.Orders, kv.Value.Spent))
+                .ToList();
+
+            string peakPeriod = periodCounts.Count > 0
+                ? periodCounts.OrderByDescending(kv => kv.Value).First().Key
+                : "غير محدد بعد";
+
+            string topDay = dayCounts.Count > 0
+                ? FormatArabicDay(dayCounts.OrderByDescending(kv => kv.Value).First().Key)
+                : "غير محدد بعد";
+
+            double avgSpend = spendVisitCount > 0 ? Math.Round(totalOrderSpend / spendVisitCount, 2) : 0;
+
+            var orderedDates = visits
+                .Select(v => v.EffectiveAttendanceTime)
+                .Where(d => d.HasValue)
+                .Select(d => d!.Value.ToLocalTime())
+                .OrderBy(d => d)
+                .ToList();
+
+            string firstVisit = orderedDates.Count > 0 ? orderedDates.First().ToString("yyyy-MM-dd HH:mm") : "لا توجد زيارات بعد";
+            string lastScan = orderedDates.Count > 0 ? orderedDates.Last().ToString("yyyy-MM-dd HH:mm") : "لا توجد عمليات مسح بعد";
+
+            return new CustomerConsumptionAnalytics(topItems, peakPeriod, topDay, avgSpend, firstVisit, lastScan);
+        }
+
+        private static string FormatArabicDay(DayOfWeek day) => day switch
+        {
+            DayOfWeek.Saturday => "السبت",
+            DayOfWeek.Sunday => "الأحد",
+            DayOfWeek.Monday => "الإثنين",
+            DayOfWeek.Tuesday => "الثلاثاء",
+            DayOfWeek.Wednesday => "الأربعاء",
+            DayOfWeek.Thursday => "الخميس",
+            DayOfWeek.Friday => "الجمعة",
+            _ => "غير محدد"
+        };
+
         public static string CalculateTier(int totalVisits, double totalSpent)
         {
             if (totalSpent >= 1500 || totalVisits >= 40) return "VIP";
@@ -379,15 +601,56 @@ namespace DoubleShoter.Services
             return JsonSerializer.Deserialize<List<LoyaltyNotification>>(await res.Content.ReadAsStringAsync(ct).ConfigureAwait(false), JsonOptions) ?? new List<LoyaltyNotification>();
         }
 
-        public async Task<bool> UpdateCustomerProfileAsync(long customerId, string fullName, string phone, string? birthDate, CancellationToken ct = default)
+        public async Task<bool> UpdateCustomerProfileAsync(
+            long customerId,
+            string fullName,
+            string phone,
+            string? birthDate,
+            string? autoDiscountType = null,
+            double? autoDiscountValue = null,
+            CancellationToken ct = default)
         {
             if (!IsConfigured() || customerId <= 0) return false;
+            string cleanType = string.IsNullOrWhiteSpace(autoDiscountType) ? "None" : autoDiscountType.Trim();
+            if (cleanType != "None" && cleanType != "Percent" && cleanType != "Fixed") cleanType = "None";
+            double cleanVal = cleanType == "None" ? 0 : Math.Max(0, Math.Round(autoDiscountValue ?? 0, 2));
+            if (cleanType == "Percent" && cleanVal > 100) cleanVal = 100;
+
+            object payload = autoDiscountType == null
+                ? new
+                {
+                    full_name = fullName.Trim(),
+                    phone = NormalizePhone(phone),
+                    birth_date = string.IsNullOrWhiteSpace(birthDate) ? (object?)null : birthDate.Trim()
+                }
+                : new
+                {
+                    full_name = fullName.Trim(),
+                    phone = NormalizePhone(phone),
+                    birth_date = string.IsNullOrWhiteSpace(birthDate) ? (object?)null : birthDate.Trim(),
+                    auto_discount_type = cleanType,
+                    auto_discount_value = cleanVal
+                };
+
+            using var req = CreateRestRequest(HttpMethod.Patch, $"roma_customers?id=eq.{customerId}", payload, preferMinimal: true);
+            using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            return res.IsSuccessStatusCode;
+        }
+
+        public async Task<bool> UpdateCustomerAutoDiscountAsync(long customerId, string discountType, double discountValue, CancellationToken ct = default)
+        {
+            if (!IsConfigured() || customerId <= 0) return false;
+            string cleanType = (discountType ?? "None").Trim();
+            if (cleanType != "None" && cleanType != "Percent" && cleanType != "Fixed") cleanType = "None";
+            double cleanVal = cleanType == "None" ? 0 : Math.Max(0, Math.Round(discountValue, 2));
+            if (cleanType == "Percent" && cleanVal > 100) cleanVal = 100;
+
             var payload = new
             {
-                full_name = fullName.Trim(),
-                phone = NormalizePhone(phone),
-                birth_date = string.IsNullOrWhiteSpace(birthDate) ? (object?)null : birthDate.Trim()
+                auto_discount_type = cleanType,
+                auto_discount_value = cleanVal
             };
+
             using var req = CreateRestRequest(HttpMethod.Patch, $"roma_customers?id=eq.{customerId}", payload, preferMinimal: true);
             using var res = await _http.SendAsync(req, ct).ConfigureAwait(false);
             return res.IsSuccessStatusCode;
@@ -496,12 +759,17 @@ namespace DoubleShoter.Services
             int tableNumber,
             string cashierName,
             long? redeemedRewardId = null,
+            IEnumerable<OrderItem>? purchasedItems = null,
+            DateTimeOffset? scannedAt = null,
+            string? visitNote = null,
             CancellationToken ct = default)
         {
             if (!IsConfigured())
             {
                 return new LoyaltyOrderAwardResult(false, 0, 0, 0, 0, "Bronze", 0, null, null, null, null, "الربط السحابي غير مفعّل.");
             }
+
+            var (itemsSnapshot, itemsSummary) = BuildOrderItemsSnapshot(purchasedItems);
 
             var rpcBody = new
             {
@@ -510,7 +778,11 @@ namespace DoubleShoter.Services
                 p_order_id = orderId > 0 ? (long?)orderId : null,
                 p_table_number = tableNumber,
                 p_cashier_name = string.IsNullOrWhiteSpace(cashierName) ? "كاشير" : cashierName.Trim(),
-                p_redeemed_reward_id = redeemedRewardId
+                p_redeemed_reward_id = redeemedRewardId,
+                p_items_json = itemsSnapshot,
+                p_items_summary = itemsSummary,
+                p_scanned_at = (scannedAt ?? DateTimeOffset.UtcNow).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
+                p_visit_note = string.IsNullOrWhiteSpace(visitNote) ? null : visitNote.Trim()
             };
 
             using var req = CreateRestRequest(HttpMethod.Post, "rpc/award_loyalty_for_order", rpcBody);

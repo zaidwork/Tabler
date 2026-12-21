@@ -62,12 +62,24 @@ export default function BarcodeCard({ customer }) {
           </span>
         </div>
 
-        {/* Member Name & Phone */}
-        <div className="mb-4 relative z-10">
-          <h2 className="text-xl font-black text-white leading-snug">{customer?.full_name}</h2>
-          <p className="text-xs text-[#E6C49F]/75 font-semibold mt-0.5" dir="ltr">
-            {customer?.phone}
-          </p>
+        {/* Member Name, Phone & VIP Permanent Auto-Discount Badge */}
+        <div className="mb-4 relative z-10 flex items-end justify-between gap-2 flex-wrap">
+          <div>
+            <h2 className="text-xl font-black text-white leading-snug">{customer?.full_name}</h2>
+            <p className="text-xs text-[#E6C49F]/75 font-semibold mt-0.5" dir="ltr">
+              {customer?.phone}
+            </p>
+          </div>
+          {customer?.auto_discount_type &&
+            customer.auto_discount_type !== 'None' &&
+            Number(customer.auto_discount_value) > 0 && (
+              <span className="px-3 py-1 rounded-full text-[11px] font-black bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 shadow-sm">
+                🏷️ خصم دائم:{' '}
+                {customer.auto_discount_type === 'Percent'
+                  ? `${Number(customer.auto_discount_value)}%`
+                  : `${Number(customer.auto_discount_value)} ₪`}
+              </span>
+            )}
         </div>
 
         {/* High-Contrast White Code 128 Barcode Box (Laser-Scanner Optimized!) */}

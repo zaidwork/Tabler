@@ -150,7 +150,7 @@
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <TextBlock Grid.Column="0" Text="معاينة الفاتورة الحرارية الحية (مطابقة 100% للطباعة والجارسون)" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                        <TextBlock Grid.Column="0" Text="معاينة الفاتورة الحرارية الحية (مطابقة 100% للطباعة)" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
                         <Border Grid.Column="1" Background="{StaticResource CoffeeCreamBrush}" CornerRadius="6" Padding="8,4">
                             <TextBlock Text="{Binding ReceiptPaperWidthText}" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
                         </Border>

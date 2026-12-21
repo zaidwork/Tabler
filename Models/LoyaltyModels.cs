@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace DoubleShoter.Models
@@ -34,7 +35,7 @@ namespace DoubleShoter.Models
         public double AutoRewardValue { get; set; } = 15.0;
 
         [JsonPropertyName("auto_reward_title")]
-        public string AutoRewardTitle { get; set; } = "كاسة مجانية من ROMA Cafe ☕";
+        public string AutoRewardTitle { get; set; } = "كاسة مجانية من ROMA Cafe";
 
         [JsonPropertyName("birthday_reward_enabled")]
         public bool BirthdayRewardEnabled { get; set; } = true;
@@ -46,13 +47,13 @@ namespace DoubleShoter.Models
         public double BirthdayRewardValue { get; set; } = 20.0;
 
         [JsonPropertyName("birthday_reward_title")]
-        public string BirthdayRewardTitle { get; set; } = "🎂 هدية عيد ميلادك من ROMA Cafe!";
+        public string BirthdayRewardTitle { get; set; } = "هدية عيد ميلادك من ROMA Cafe!";
 
         [JsonPropertyName("inactivity_reminder_days")]
         public int InactivityReminderDays { get; set; } = 14;
 
         [JsonPropertyName("inactivity_reminder_message")]
-        public string InactivityReminderMessage { get; set; } = "اشتقنالك في ROMA Cafe ☕ تفضل زورنا واستمتع بأطيب المشروبات والأجواء!";
+        public string InactivityReminderMessage { get; set; } = "اشتقنالك في ROMA Cafe! تفضل زورنا واستمتع بأطيب المشروبات والأجواء.";
 
         [JsonPropertyName("vapid_public_key")]
         public string VapidPublicKey { get; set; } = string.Empty;
@@ -90,6 +91,12 @@ namespace DoubleShoter.Models
         [JsonPropertyName("tier")]
         public string Tier { get; set; } = "Bronze";
 
+        [JsonPropertyName("auto_discount_type")]
+        public string AutoDiscountType { get; set; } = "None"; // None, Percent, Fixed
+
+        [JsonPropertyName("auto_discount_value")]
+        public double AutoDiscountValue { get; set; } = 0.0;
+
         [JsonPropertyName("last_visit_at")]
         public DateTimeOffset? LastVisitAt { get; set; }
 
@@ -102,11 +109,37 @@ namespace DoubleShoter.Models
         [JsonIgnore]
         public string TierArabic => Tier switch
         {
-            "VIP" => "👑 VIP",
-            "Gold" => "🥇 ذهبي",
-            "Silver" => "🥈 فضي",
-            _ => "🥉 برونزي"
+            "VIP" => "VIP",
+            "Gold" => "ذهبي",
+            "Silver" => "فضي",
+            _ => "برونزي"
         };
+
+        [JsonIgnore]
+        public bool HasAutoDiscount =>
+            !string.Equals(AutoDiscountType, "None", StringComparison.OrdinalIgnoreCase) &&
+            AutoDiscountValue > 0.001;
+
+        [JsonIgnore]
+        public string AutoDiscountBadgeText => AutoDiscountType switch
+        {
+            "Percent" when AutoDiscountValue > 0 => $"خصم دائم {AutoDiscountValue:0.##}%",
+            "Fixed" when AutoDiscountValue > 0 => $"خصم دائم {AutoDiscountValue:0.##} ₪",
+            _ => string.Empty
+        };
+
+        [JsonIgnore]
+        public string Initials
+        {
+            get
+            {
+                if (string.IsNullOrWhiteSpace(FullName)) return "R";
+                var parts = FullName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2)
+                    return $"{parts[0][0]}{parts[1][0]}".ToUpperInvariant();
+                return parts[0][0].ToString().ToUpperInvariant();
+            }
+        }
 
         [JsonIgnore]
         public string LastVisitDisplay => LastVisitAt.HasValue
@@ -162,10 +195,10 @@ namespace DoubleShoter.Models
         [JsonIgnore]
         public string TypeDisplay => RewardType switch
         {
-            "FreeDrink" => RewardValue > 0 ? $"☕ مشروب/كاسة مجانية (حتى {RewardValue:F0} ₪)" : "☕ مشروب/كاسة مجانية",
-            "PercentDiscount" => $"🏷️ خصم {RewardValue:F0}%",
-            "FixedDiscount" => $"💰 خصم {RewardValue:F2} ₪",
-            _ => RewardValue > 0 ? $"🎁 هدية خاصة ({RewardValue:F2} ₪)" : "🎁 هدية خاصة"
+            "FreeDrink" => RewardValue > 0 ? $"مشروب مجاني (حتى {RewardValue:0.##} ₪)" : "مشروب مجاني",
+            "PercentDiscount" => $"خصم {RewardValue:0.##}%",
+            "FixedDiscount" => $"خصم {RewardValue:0.##} ₪",
+            _ => RewardValue > 0 ? $"هدية خاصة ({RewardValue:0.##} ₪)" : "هدية خاصة"
         };
 
         [JsonIgnore]
@@ -180,6 +213,24 @@ namespace DoubleShoter.Models
 
         [JsonIgnore]
         public string SummaryLine => $"{Title} — {TypeDisplay}";
+    }
+
+    public sealed class LoyaltyPurchasedItem
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = string.Empty;
+
+        [JsonPropertyName("size")]
+        public string Size { get; set; } = string.Empty;
+
+        [JsonPropertyName("qty")]
+        public int Quantity { get; set; } = 1;
+
+        [JsonPropertyName("price")]
+        public double UnitPrice { get; set; }
+
+        [JsonIgnore]
+        public double LineTotal => Math.Round(UnitPrice * Math.Max(1, Quantity), 2);
     }
 
     public sealed class LoyaltyTransaction
@@ -208,6 +259,15 @@ namespace DoubleShoter.Models
         [JsonPropertyName("table_number")]
         public int? TableNumber { get; set; }
 
+        [JsonPropertyName("items_json")]
+        public JsonElement? ItemsJsonElement { get; set; }
+
+        [JsonPropertyName("items_summary")]
+        public string ItemsSummary { get; set; } = string.Empty;
+
+        [JsonPropertyName("scanned_at")]
+        public DateTimeOffset? ScannedAt { get; set; }
+
         [JsonPropertyName("notes")]
         public string Notes { get; set; } = string.Empty;
 
@@ -217,10 +277,46 @@ namespace DoubleShoter.Models
         [JsonPropertyName("created_at")]
         public DateTimeOffset? CreatedAt { get; set; }
 
+        /// <summary>
+        /// Allows unit tests or internal callers to set raw JSON string directly alongside Supabase JSONB deserialization.
+        /// </summary>
         [JsonIgnore]
-        public string CreatedAtDisplay => CreatedAt.HasValue
-            ? CreatedAt.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
+        public string ItemsJsonRaw
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(_manualItemsJsonRaw)) return _manualItemsJsonRaw;
+                if (ItemsJsonElement.HasValue && ItemsJsonElement.Value.ValueKind == JsonValueKind.Array)
+                    return ItemsJsonElement.Value.GetRawText();
+                return "[]";
+            }
+            set => _manualItemsJsonRaw = value ?? "[]";
+        }
+        private string? _manualItemsJsonRaw;
+
+        [JsonIgnore]
+        public DateTimeOffset? EffectiveAttendanceTime => ScannedAt ?? CreatedAt;
+
+        [JsonIgnore]
+        public string CreatedAtDisplay => EffectiveAttendanceTime.HasValue
+            ? EffectiveAttendanceTime.Value.ToLocalTime().ToString("yyyy-MM-dd HH:mm")
             : string.Empty;
+
+        [JsonIgnore]
+        public string ItemsOrNotesDisplay => !string.IsNullOrWhiteSpace(ItemsSummary)
+            ? $"{Notes} — {ItemsSummary}"
+            : Notes;
+
+        [JsonIgnore]
+        public string TxTypeArabic => TxType switch
+        {
+            "OrderEarn" => "زيارة / طلب",
+            "RewardRedeemed" => "استخدام هدية",
+            "RewardEarned" => "فتح مكافأة",
+            "BirthdayGift" => "هدية ميلاد",
+            "ManualAdjust" => "تعديل يدوي",
+            _ => TxType
+        };
 
         [JsonIgnore]
         public string DeltaSummary
@@ -260,7 +356,12 @@ namespace DoubleShoter.Models
         public DateTimeOffset? CreatedAt { get; set; }
 
         [JsonIgnore]
-        public string ScopeDisplay => CustomerId.HasValue ? $"زبون #{CustomerId.Value}" : "📢 جميع الزبائن";
+        public string? ResolvedCustomerName { get; set; }
+
+        [JsonIgnore]
+        public string ScopeDisplay => CustomerId.HasValue
+            ? (!string.IsNullOrWhiteSpace(ResolvedCustomerName) ? ResolvedCustomerName : $"عضو #{CustomerId.Value}")
+            : "جميع الأعضاء";
 
         [JsonIgnore]
         public string CreatedAtDisplay => CreatedAt.HasValue
@@ -275,6 +376,31 @@ namespace DoubleShoter.Models
         List<LoyaltyTransaction> Transactions);
 
     public sealed record LoyaltyEarnCalculation(int PointsEarned, int StampsEarned);
+
+    public sealed record OrderDiscountBreakdown(
+        double ManualDiscount,
+        double AutoDiscount,
+        double RewardDiscount,
+        double TotalDiscount,
+        double NetTotal,
+        string AppliedAutoDiscountCustomerName = "");
+
+    public sealed record CustomerFavoriteItem(
+        string ItemName,
+        int TotalQuantity,
+        int OrderCount,
+        double TotalSpent)
+    {
+        public string SummaryDisplay => $"{ItemName} ({TotalQuantity}×)";
+    }
+
+    public sealed record CustomerConsumptionAnalytics(
+        List<CustomerFavoriteItem> TopItems,
+        string PeakAttendancePeriod,
+        string MostFrequentWeekday,
+        double AverageSpendPerVisit,
+        string FirstVisitDisplay,
+        string LastScanDisplay);
 
     public sealed record LoyaltyOrderAwardResult(
         bool Ok,
@@ -295,5 +421,19 @@ namespace DoubleShoter.Models
         public LoyaltyCustomer Customer { get; set; } = new();
         public CustomerReward? SelectedReward { get; set; }
         public double RewardDiscountAmount { get; set; }
+        public double AutoDiscountAmount { get; set; }
+        public DateTimeOffset ScannedAt { get; set; } = DateTimeOffset.UtcNow;
+
+        public string BannerLine
+        {
+            get
+            {
+                var extras = new List<string>();
+                if (Customer.HasAutoDiscount) extras.Add(Customer.AutoDiscountBadgeText);
+                if (SelectedReward != null) extras.Add($"هدية: {SelectedReward.Title}");
+                string suffix = extras.Count > 0 ? $" • {string.Join(" + ", extras)}" : string.Empty;
+                return $"{Customer.FullName} ({Customer.CardCode}){suffix}";
+            }
+        }
     }
 }

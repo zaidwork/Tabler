@@ -169,6 +169,8 @@ CREATE TABLE IF NOT EXISTS public.roma_customers (
     total_visits INT NOT NULL DEFAULT 0 CHECK (total_visits >= 0),
     total_spent NUMERIC(12, 2) NOT NULL DEFAULT 0.00 CHECK (total_spent >= 0),
     tier TEXT NOT NULL DEFAULT 'Bronze' CHECK (tier IN ('Bronze', 'Silver', 'Gold', 'VIP')),
+    auto_discount_type TEXT NOT NULL DEFAULT 'None' CHECK (auto_discount_type IN ('None', 'Percent', 'Fixed')),
+    auto_discount_value NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (auto_discount_value >= 0),
     last_visit_at TIMESTAMPTZ NULL,
     last_birthday_gift_year INT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -226,6 +228,9 @@ CREATE TABLE IF NOT EXISTS public.roma_loyalty_transactions (
     order_total NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
     order_id BIGINT NULL,
     table_number INT NULL,
+    items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+    items_summary TEXT NOT NULL DEFAULT '',
+    scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     notes TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT 'System',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -253,6 +258,19 @@ CREATE TABLE IF NOT EXISTS public.roma_push_subscriptions (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+-- Idempotent column upgrades for existing live roma-ops deployments (v4.1.0)
+ALTER TABLE public.roma_customers
+    ADD COLUMN IF NOT EXISTS auto_discount_type TEXT NOT NULL DEFAULT 'None' CHECK (auto_discount_type IN ('None', 'Percent', 'Fixed'));
+ALTER TABLE public.roma_customers
+    ADD COLUMN IF NOT EXISTS auto_discount_value NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (auto_discount_value >= 0);
+
+ALTER TABLE public.roma_loyalty_transactions
+    ADD COLUMN IF NOT EXISTS items_json JSONB NOT NULL DEFAULT '[]'::jsonb;
+ALTER TABLE public.roma_loyalty_transactions
+    ADD COLUMN IF NOT EXISTS items_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE public.roma_loyalty_transactions
+    ADD COLUMN IF NOT EXISTS scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 -- Indexes for fast lookup, barcode scan, CRM search, and batch push delivery
 CREATE INDEX IF NOT EXISTS idx_roma_customers_card_code ON public.roma_customers(card_code);
@@ -678,14 +696,20 @@ BEGIN
 END;
 $$;
 
--- 5H. Atomic Order Award & Reward Redemption RPC (called by POS on payment!)
+-- 5H. Atomic Order Award & Reward Redemption RPC (called by POS on payment & split payment!)
+DROP FUNCTION IF EXISTS public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT);
+
 CREATE OR REPLACE FUNCTION public.award_loyalty_for_order(
     p_customer_id BIGINT,
     p_order_total NUMERIC,
     p_order_id BIGINT DEFAULT NULL,
     p_table_number INT DEFAULT 0,
     p_cashier_name TEXT DEFAULT 'كاشير',
-    p_redeemed_reward_id BIGINT DEFAULT NULL
+    p_redeemed_reward_id BIGINT DEFAULT NULL,
+    p_items_json JSONB DEFAULT '[]'::jsonb,
+    p_items_summary TEXT DEFAULT '',
+    p_scanned_at TIMESTAMPTZ DEFAULT NULL,
+    p_visit_note TEXT DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -706,6 +730,10 @@ DECLARE
     v_redeemed_title TEXT := NULL;
     v_notif_title TEXT;
     v_notif_body TEXT;
+    v_effective_note TEXT;
+    v_effective_items JSONB := COALESCE(p_items_json, '[]'::jsonb);
+    v_effective_summary TEXT := LEFT(COALESCE(TRIM(p_items_summary), ''), 500);
+    v_effective_scanned TIMESTAMPTZ := COALESCE(p_scanned_at, NOW());
 BEGIN
     SELECT * INTO v_settings FROM public.roma_loyalty_settings WHERE id = 1;
     IF NOT FOUND THEN
@@ -729,8 +757,8 @@ BEGIN
         RETURNING title INTO v_redeemed_title;
 
         IF v_redeemed_title IS NOT NULL THEN
-            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, order_total, order_id, table_number, notes, created_by)
-            VALUES (p_customer_id, 'RewardRedeemed', COALESCE(p_order_total, 0), p_order_id, p_table_number, 'استخدام مكافأة: ' || v_redeemed_title, COALESCE(p_cashier_name, 'كاشير'));
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by)
+            VALUES (p_customer_id, 'RewardRedeemed', COALESCE(p_order_total, 0), p_order_id, p_table_number, v_effective_items, v_effective_summary, v_effective_scanned, 'استخدام مكافأة: ' || v_redeemed_title, COALESCE(p_cashier_name, 'كاشير'));
         END IF;
     END IF;
 
@@ -758,8 +786,8 @@ BEGIN
             INSERT INTO public.roma_customer_rewards (customer_id, title, reward_type, reward_value, source, notes, created_by)
             VALUES (p_customer_id, v_settings.auto_reward_title, v_settings.auto_reward_type, v_settings.auto_reward_value, 'AutoPoints', 'مكافأة تلقائية لاكتمال النقاط', 'System');
 
-            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, order_id, table_number, notes, created_by)
-            VALUES (p_customer_id, 'RewardEarned', -v_settings.points_target, p_order_id, p_table_number, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, order_id, table_number, scanned_at, notes, created_by)
+            VALUES (p_customer_id, 'RewardEarned', -v_settings.points_target, p_order_id, p_table_number, v_effective_scanned, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
         END LOOP;
     END IF;
 
@@ -770,8 +798,8 @@ BEGIN
             INSERT INTO public.roma_customer_rewards (customer_id, title, reward_type, reward_value, source, notes, created_by)
             VALUES (p_customer_id, v_settings.auto_reward_title, v_settings.auto_reward_type, v_settings.auto_reward_value, 'AutoStamps', 'مكافأة تلقائية لاكتمال الأختام', 'System');
 
-            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, stamps_delta, order_id, table_number, notes, created_by)
-            VALUES (p_customer_id, 'RewardEarned', -v_settings.stamps_target, p_order_id, p_table_number, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, stamps_delta, order_id, table_number, scanned_at, notes, created_by)
+            VALUES (p_customer_id, 'RewardEarned', -v_settings.stamps_target, p_order_id, p_table_number, v_effective_scanned, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
         END LOOP;
     END IF;
 
@@ -787,7 +815,12 @@ BEGIN
         updated_at = NOW()
     WHERE id = p_customer_id;
 
-    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, order_total, order_id, table_number, notes, created_by)
+    v_effective_note := COALESCE(
+        NULLIF(TRIM(p_visit_note), ''),
+        CASE WHEN p_table_number > 0 THEN 'فاتورة طاولة #' || p_table_number::TEXT ELSE 'فاتورة طلب سفري' END
+    );
+
+    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by)
     VALUES (
         p_customer_id,
         'OrderEarn',
@@ -796,7 +829,10 @@ BEGIN
         GREATEST(0, COALESCE(p_order_total, 0)),
         p_order_id,
         p_table_number,
-        CASE WHEN p_table_number > 0 THEN 'فاتورة طاولة #' || p_table_number::TEXT ELSE 'فاتورة طلب سفري' END,
+        v_effective_items,
+        v_effective_summary,
+        v_effective_scanned,
+        v_effective_note,
         COALESCE(p_cashier_name, 'كاشير')
     );
 
@@ -951,8 +987,8 @@ GRANT EXECUTE ON FUNCTION public.mark_roma_notifications_read(TEXT) TO anon, aut
 REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) TO anon, authenticated;
 
-REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT) TO anon, authenticated;
+REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) TO anon, authenticated;
 
 REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) TO anon, authenticated;
@@ -986,7 +1022,8 @@ CREATE POLICY "roma_loyalty_settings_update" ON public.roma_loyalty_settings FOR
 DROP POLICY IF EXISTS "roma_customers_select" ON public.roma_customers;
 CREATE POLICY "roma_customers_select" ON public.roma_customers FOR SELECT TO anon, authenticated USING (true);
 DROP POLICY IF EXISTS "roma_customers_update" ON public.roma_customers;
-CREATE POLICY "roma_customers_update" ON public.roma_customers FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (points >= 0 AND stamps >= 0);
+CREATE POLICY "roma_customers_update" ON public.roma_customers FOR UPDATE TO anon, authenticated USING (true)
+    WITH CHECK (points >= 0 AND stamps >= 0 AND auto_discount_value >= 0 AND (auto_discount_type <> 'Percent' OR auto_discount_value <= 100));
 
 -- Rewards: POS CRM full management for manual gifts & status updates
 DROP POLICY IF EXISTS "roma_customer_rewards_select" ON public.roma_customer_rewards;

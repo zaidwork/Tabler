@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
         Title="تقسيم الفاتورة" 
-        Height="540" Width="750"
+        Height="640" Width="860"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
         WindowStyle="None"
@@ -36,7 +36,7 @@
                 <!-- Items list -->
                 <ColumnDefinition Width="*"/>
                 <!-- Summary / Checkout panel -->
-                <ColumnDefinition Width="260"/>
+                <ColumnDefinition Width="310"/>
             </Grid.ColumnDefinitions>
 
             <!-- Column 0: Items or Custom Amount to Split -->
@@ -161,39 +161,73 @@
                 </TabControl>
             </Grid>
 
-            <!-- Column 1: Summary Panel -->
-            <Border Grid.Column="1" Background="{StaticResource WhiteBrush}" CornerRadius="10" Padding="15" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}">
+            <!-- Column 1: Summary + ROMA Club Split Loyalty Panel -->
+            <Border Grid.Column="1" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" BorderThickness="1" BorderBrush="{StaticResource CoffeeLightTanBrush}">
                 
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/> <!-- Active order total -->
-                        <RowDefinition Height="Auto"/> <!-- Selected items total -->
+                        <RowDefinition Height="Auto"/> <!-- ROMA Club Customer Card for this split -->
+                        <RowDefinition Height="Auto"/> <!-- Selected items total & discount -->
                         <RowDefinition Height="Auto"/> <!-- Remaining total -->
                         <RowDefinition Height="*"/>    <!-- Spacer / Actions -->
                     </Grid.RowDefinitions>
 
                     <!-- Total Table Bill -->
-                    <StackPanel Grid.Row="0" Margin="0,0,0,15">
-                        <TextBlock Text="الحساب الكلي للطاولة:" FontSize="12" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}"/>
-                        <TextBlock x:Name="OrderTotalTextBlock" Text="0.00 ₪" FontSize="20" FontWeight="Bold" Foreground="{StaticResource CoffeeDarkTextBrush}" Margin="0,3,0,0"/>
-                        <Separator Margin="0,8,0,0" Background="{StaticResource CoffeeCreamBrush}"/>
+                    <StackPanel Grid.Row="0" Margin="0,0,0,10">
+                        <TextBlock Text="الحساب الكلي للطاولة:" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                        <TextBlock x:Name="OrderTotalTextBlock" Text="0.00 ₪" FontSize="18" FontWeight="Bold" Foreground="{StaticResource CoffeeDarkTextBrush}" Margin="0,2,0,0"/>
+                        <Separator Margin="0,6,0,0" Background="{StaticResource CoffeeCreamBrush}"/>
                     </StackPanel>
 
+                    <!-- ROMA Club Customer Card for THIS Split Portion -->
+                    <Border Grid.Row="1" Background="#F4FAF5" BorderBrush="#B7DFB9" BorderThickness="1" CornerRadius="10" Padding="10" Margin="0,0,0,10">
+                        <StackPanel>
+                            <Grid Margin="0,0,0,6">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <materialDesign:PackIcon Kind="BarcodeScan" Width="15" Height="15" Foreground="#1E5631" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                    <TextBlock Text="كرت زبون لهذا الجزء:" FontSize="11.5" FontWeight="Bold" Foreground="#1E5631" VerticalAlignment="Center"/>
+                                </StackPanel>
+                                <Button Grid.Column="1" Height="26" Padding="8,0" Background="{StaticResource CoffeeWarmBrush}" Foreground="White" BorderThickness="0" Cursor="Hand"
+                                        Style="{StaticResource TouchButtonStyle}" FontSize="10.5" Click="ScanCustomerForSplit_Click" ToolTip="امسح الكرت بالليزر مباشرة أو ابحث برقم الجوال">
+                                    <TextBlock Text="مسح / بحث" FontSize="10.5" FontWeight="Bold" Foreground="White"/>
+                                </Button>
+                            </Grid>
+
+                            <Border Background="White" CornerRadius="7" BorderBrush="#C8E6C9" BorderThickness="1" Height="34" Margin="0,0,0,4">
+                                <ComboBox x:Name="SplitCustomerCombo" DisplayMemberPath="DisplayLabel" SelectionChanged="SplitCustomerCombo_SelectionChanged"
+                                          Background="Transparent" BorderThickness="0" Height="32" Padding="8,2" FontSize="11.5" FontWeight="SemiBold"/>
+                            </Border>
+
+                            <TextBlock x:Name="SplitLoyaltyInfoText" Text="امسح باركود الزبون بالليزر مباشرة لتطبيق خصمه ونقاطه على هذا الجزء" FontSize="10.5" FontWeight="SemiBold" Foreground="#2D6A4F" TextWrapping="Wrap"/>
+
+                            <Border x:Name="SplitRewardBox" Background="White" CornerRadius="7" BorderBrush="#E5D8CC" BorderThickness="1" Height="32" Margin="0,6,0,0" Visibility="Collapsed">
+                                <ComboBox x:Name="SplitRewardCombo" DisplayMemberPath="DisplayLabel" SelectionChanged="SplitRewardCombo_SelectionChanged"
+                                          Background="Transparent" BorderThickness="0" Height="30" Padding="8,2" FontSize="11"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+
                     <!-- Split Payment Total -->
-                    <StackPanel Grid.Row="1" Margin="0,0,0,15">
-                        <TextBlock Text="المبلغ المراد دفعه الآن:" FontSize="12" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}"/>
-                        <TextBlock x:Name="SelectedTotalTextBlock" Text="0.00 ₪" FontSize="26" FontWeight="Black" Foreground="{StaticResource SuccessBrush}" Margin="0,3,0,0"/>
-                        <Separator Margin="0,8,0,0" Background="{StaticResource CoffeeCreamBrush}"/>
+                    <StackPanel Grid.Row="2" Margin="0,0,0,10">
+                        <TextBlock x:Name="SplitDiscountTextBlock" Text="" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}" Visibility="Collapsed" Margin="0,0,0,2"/>
+                        <TextBlock Text="المبلغ الصافي للدفع الآن:" FontSize="12" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}"/>
+                        <TextBlock x:Name="SelectedTotalTextBlock" Text="0.00 ₪" FontSize="24" FontWeight="Black" Foreground="{StaticResource SuccessBrush}" Margin="0,2,0,0"/>
+                        <Separator Margin="0,6,0,0" Background="{StaticResource CoffeeCreamBrush}"/>
                     </StackPanel>
 
                     <!-- Remaining Balance -->
-                    <StackPanel Grid.Row="2" Margin="0,0,0,15">
-                        <TextBlock Text="المتبقي بعد الدفع:" FontSize="12" FontWeight="Bold" Foreground="{StaticResource AlertBrush}"/>
-                        <TextBlock x:Name="RemainingTotalTextBlock" Text="0.00 ₪" FontSize="20" FontWeight="Bold" Foreground="{StaticResource AlertBrush}" Margin="0,3,0,0"/>
+                    <StackPanel Grid.Row="3" Margin="0,0,0,10">
+                        <TextBlock Text="المتبقي على الطاولة بعد الدفع:" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource AlertBrush}"/>
+                        <TextBlock x:Name="RemainingTotalTextBlock" Text="0.00 ₪" FontSize="18" FontWeight="Bold" Foreground="{StaticResource AlertBrush}" Margin="0,2,0,0"/>
                     </StackPanel>
 
                     <!-- Actions -->
-                    <Grid Grid.Row="3" VerticalAlignment="Bottom">
+                    <Grid Grid.Row="4" VerticalAlignment="Bottom">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto" />
                             <RowDefinition Height="Auto" />

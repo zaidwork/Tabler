@@ -257,11 +257,22 @@ namespace DoubleShoter.Views
             var c = detail.Customer;
             var s = detail.Settings;
 
-            StatusText.Text = "✅ تم التعرف على بطاقة الزبون بنجاح!";
+            StatusText.Text = "تم التعرف على بطاقة الزبون بنجاح!";
             CustomerNameText.Text = c.FullName;
             CustomerTierText.Text = c.TierArabic;
             CardCodeText.Text = c.CardCode;
-            CustomerMetaText.Text = $"📞 {c.Phone}   •   عدد الزيارات: {c.TotalVisits}   •   إجمالي الإنفاق: {c.TotalSpent:F2} ₪";
+            CustomerMetaText.Text = $"الهاتف: {c.Phone}   •   عدد الزيارات: {c.TotalVisits}   •   إجمالي الإنفاق: {c.TotalSpent:F2} ₪";
+
+            if (c.HasAutoDiscount)
+            {
+                VipAutoDiscountText.Text = $"خصم VIP دائم تلقائي: {c.AutoDiscountBadgeText} — سيُطبّق فوراً على الفاتورة عند الربط!";
+                VipAutoDiscountBanner.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                VipAutoDiscountText.Text = string.Empty;
+                VipAutoDiscountBanner.Visibility = Visibility.Collapsed;
+            }
 
             int pointsTarget = Math.Max(1, s.PointsTarget);
             PointsBalanceText.Text = $"{c.Points} / {pointsTarget} نقطة";
@@ -289,14 +300,14 @@ namespace DoubleShoter.Views
 
                 RewardsCombo.ItemsSource = options;
                 RewardsCombo.SelectedIndex = 1; // Highlight first available gift ready for 1-click use!
-                RewardsCombo.Visibility = Visibility.Visible;
+                RewardsComboBorder.Visibility = Visibility.Visible;
                 NoRewardsText.Visibility = Visibility.Collapsed;
             }
             else
             {
                 RewardsHeaderText.Text = "الهدايا والخصومات المتاحة حالياً:";
                 RewardsCombo.ItemsSource = null;
-                RewardsCombo.Visibility = Visibility.Collapsed;
+                RewardsComboBorder.Visibility = Visibility.Collapsed;
                 NoRewardsText.Visibility = Visibility.Visible;
             }
 

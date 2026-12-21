@@ -68,24 +68,49 @@
                             </Grid>
                         </Border>
 
-                        <!-- Attached Customer Card Pill (Shown when laser-scanned or linked) -->
-                        <Border Background="#EDF7ED" BorderBrush="#2D6A4F" BorderThickness="1.2" CornerRadius="8" Padding="10,6" Margin="0,6,0,0"
+                        <!-- Attached ROMA Club Customer Cards (Supports 1 or Multiple Cards Per Table!) -->
+                        <Border Background="#EDF7ED" BorderBrush="#2D6A4F" BorderThickness="1.2" CornerRadius="10" Padding="10,8" Margin="0,6,0,0"
                                 Visibility="{Binding HasAttachedCustomer, Converter={StaticResource BooleanToVisibilityConverter}}">
-                            <Grid>
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="Auto"/>
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="{Binding AttachedCustomerBannerText}" FontSize="11.5" FontWeight="Bold" Foreground="#1E5631" TextWrapping="Wrap"/>
-                                    <TextBlock Text="{Binding AttachedRewardBannerText}" FontSize="11" FontWeight="SemiBold" Foreground="#722F37" TextWrapping="Wrap" Margin="0,2,0,0"
-                                               Visibility="{Binding HasAttachedReward, Converter={StaticResource BooleanToVisibilityConverter}}"/>
-                                </StackPanel>
-                                <Button Grid.Column="1" Width="24" Height="24" Background="Transparent" BorderThickness="0" Style="{x:Null}" Cursor="Hand"
-                                        Command="{Binding DetachLoyaltyCustomerCommand}" ToolTip="فك ربط كرت الزبون">
-                                    <materialDesign:PackIcon Kind="CloseCircleOutline" Width="18" Height="18" Foreground="#A4161A"/>
-                                </Button>
-                            </Grid>
+                            <StackPanel>
+                                <Grid Margin="0,0,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <materialDesign:PackIcon Kind="CardAccountDetailsStar" Width="15" Height="15" Foreground="#1E5631" VerticalAlignment="Center" Margin="0,0,5,0"/>
+                                        <TextBlock Text="{Binding AttachedCustomerBannerText}" FontSize="11.5" FontWeight="Bold" Foreground="#1E5631" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                    </StackPanel>
+                                    <Button Grid.Column="1" Background="Transparent" BorderThickness="0" Style="{x:Null}" Cursor="Hand" Padding="4,0"
+                                            Command="{Binding DetachLoyaltyCustomerCommand}" ToolTip="فك ربط جميع كروت الطاولة">
+                                        <TextBlock Text="فك الكل" FontSize="10.5" FontWeight="Bold" Foreground="#A4161A"/>
+                                    </Button>
+                                </Grid>
+
+                                <ItemsControl ItemsSource="{Binding AttachedLoyaltyCustomers}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Border Background="White" BorderBrush="#C8E6C9" BorderThickness="1" CornerRadius="6" Padding="8,4" Margin="0,2">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock Grid.Column="0" Text="{Binding BannerLine}" FontSize="11" FontWeight="SemiBold" Foreground="#1E5631" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                                    <Button Grid.Column="1" Width="20" Height="20" Background="Transparent" BorderThickness="0" Style="{x:Null}" Cursor="Hand"
+                                                            Command="{Binding DataContext.DetachSingleLoyaltyCustomerCommand, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                                            CommandParameter="{Binding}" ToolTip="فك ربط هذا الكرت فقط">
+                                                        <materialDesign:PackIcon Kind="CloseCircleOutline" Width="15" Height="15" Foreground="#A4161A"/>
+                                                    </Button>
+                                                </Grid>
+                                            </Border>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+
+                                <TextBlock Text="{Binding AttachedRewardBannerText}" FontSize="11" FontWeight="Bold" Foreground="#722F37" TextWrapping="Wrap" Margin="0,4,0,0"
+                                           Visibility="{Binding HasAttachedReward, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                            </StackPanel>
                         </Border>
                     </StackPanel>
 
