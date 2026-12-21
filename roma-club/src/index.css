@@ -1,0 +1,17 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body {
+    font-family: 'Cairo', 'Tajawal', 'Segoe UI', sans-serif;
+    background-color: #18050A;
+    color: #FAF5EE;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.roma-card-shimmer {
+  background: radial-gradient(circle at 85% 15%, rgba(230, 196, 159, 0.22), transparent 52%),
+              linear-gradient(135deg, #3D0E1B 0%, #24060E 55%, #160308 100%);
+}

@@ -13,11 +13,52 @@ namespace DoubleShoter.Views
         private readonly System.Threading.SemaphoreSlim _previewInitLock = new(1, 1);
         private System.Windows.Threading.DispatcherTimer? _titleTimer;
 
+        // ── Global USB/Bluetooth Barcode Scanner Listener (Arabic-layout safe!) ──
+        private readonly Helpers.BarcodeScannerBuffer _barcodeScanner = new(maxInterKeyMs: 80);
+        private readonly System.Diagnostics.Stopwatch _scannerClock = System.Diagnostics.Stopwatch.StartNew();
+
         public MainWindow()
         {
             InitializeComponent();
             Loaded += MainWindow_Loaded;
             Closing += MainWindow_Closing;
+            PreviewKeyDown += MainWindow_PreviewKeyDown;
+            _barcodeScanner.BarcodeScanned += OnGlobalBarcodeScanned;
+        }
+
+        private void OnGlobalBarcodeScanned(string cardCode)
+        {
+            if (DataContext is ViewModels.MainViewModel vm)
+            {
+                vm.HandleGlobalBarcodeScanned(cardCode);
+            }
+        }
+
+        private void MainWindow_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (DataContext is not ViewModels.MainViewModel vm || !vm.IsLoggedIn) return;
+
+            long nowMs = _scannerClock.ElapsedMilliseconds;
+            if (e.Key == System.Windows.Input.Key.Return || e.Key == System.Windows.Input.Key.Enter)
+            {
+                if (_barcodeScanner.FeedEnter(nowMs))
+                {
+                    e.Handled = true;
+                }
+                return;
+            }
+
+            char? mapped = Helpers.BarcodeScannerBuffer.MapPhysicalKeyToBarcodeChar(e.Key);
+            if (mapped.HasValue)
+            {
+                _barcodeScanner.FeedChar(mapped.Value, nowMs);
+            }
+            else if (e.Key != System.Windows.Input.Key.LeftShift &&
+                     e.Key != System.Windows.Input.Key.RightShift &&
+                     e.Key != System.Windows.Input.Key.CapsLock)
+            {
+                _barcodeScanner.Reset();
+            }
         }
 
         // ══════════════════════════════════════════════════════════════════

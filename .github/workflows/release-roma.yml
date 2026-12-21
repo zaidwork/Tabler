@@ -70,17 +70,17 @@ jobs:
         with:
           node-version: '20'
           cache: 'npm'
-          cache-dependency-path: 'garson/package-lock.json'
+          cache-dependency-path: 'roma-club/package-lock.json'
 
-      - name: Run C# POS & OTA Unit/Integration Tests
+      - name: Run C# POS, Loyalty & OTA Unit/Integration Tests
         run: |
           dotnet test Tests/DoubleShoter.Tests/DoubleShoter.Tests.csproj -c Release --verbosity normal
 
-      - name: Run Garson PWA Tests & Production Build
+      - name: Run ROMA Club Customer PWA Tests & Production Build
         run: |
-          node --test garson/src/lib/orderHelpers.test.mjs
-          npm --prefix garson ci
-          npm --prefix garson run build
+          node --test roma-club/src/lib/loyaltyHelpers.test.mjs
+          npm --prefix roma-club ci
+          npm --prefix roma-club run build
 
       - name: Ensure Inno Setup Compiler (ISCC.exe) is installed
         run: |

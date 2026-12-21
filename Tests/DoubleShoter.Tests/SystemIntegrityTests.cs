@@ -412,19 +412,6 @@ namespace DoubleShoter.Tests
         }
 
         [Fact]
-        public void SupabaseSyncService_PinHashAndOrderFingerprint_AreDeterministicAndIncludeDiscount()
-        {
-            string h1 = DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("1234");
-            string h2 = DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("١٢٣٤");
-            Assert.Equal(64, h1.Length);
-            Assert.Equal(h1, h2);
-
-            string fpNoDiscount = DoubleShoter.Services.SupabaseSyncService.ComputeOrderFingerprint(5, 50, 0, "", "[]");
-            string fpWithDiscount = DoubleShoter.Services.SupabaseSyncService.ComputeOrderFingerprint(5, 50, 10, "", "[]");
-            Assert.NotEqual(fpNoDiscount, fpWithDiscount);
-        }
-
-        [Fact]
         public void ProcessPartialPayment_WithDiscount_ReconcilesRemainingDiscount()
         {
             DatabaseHelper.OpenShift(1, 0);
@@ -959,28 +946,109 @@ namespace DoubleShoter.Tests
             Assert.Contains(allOrders, o => o.Notes == "بيع جهاز 1" && Math.Abs(o.Total - 10.0) < 0.01);
             Assert.Contains(allOrders, o => o.Notes == "بيع جهاز 2" && Math.Abs(o.Total - 12.0) < 0.01);
         }
+    }
+
+    public class LoyaltyAndScannerTests
+    {
+        [Fact]
+        public void NormalizeCardCode_HandlesEnglishArabicKeyboardAndDigits()
+        {
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("RM-482910"));
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("rm482910"));
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("قة-482910")); // Arabic keyboard layout for RM-
+            Assert.Equal("RM-482910", DoubleShoter.Services.LoyaltyService.NormalizeCardCode("٤٨٢٩١٠"));
+            Assert.Equal(string.Empty, DoubleShoter.Services.LoyaltyService.NormalizeCardCode("not-a-card"));
+        }
 
         [Fact]
-        public void MergeGarsonWaiters_SyncsOnlyWaitersAndNeverOverwritesExistingCloudAdminPin()
+        public void NormalizePhone_StripsFormattingAndArabicDigits()
         {
-            string existingCloudWaiters = @"[
-                { ""id"": 1, ""name"": ""حسين (مدير)"", ""pinHash"": ""shop_admin_hash_1234"", ""role"": ""Admin"" },
-                { ""id"": 2, ""name"": ""قديم"", ""pinHash"": ""old_waiter_hash"", ""role"": ""Waiter"" }
-            ]";
+            Assert.Equal("0599123456", DoubleShoter.Services.LoyaltyService.NormalizePhone("0599-123-456"));
+            Assert.Equal("0599123456", DoubleShoter.Services.LoyaltyService.NormalizePhone("٠٥٩٩ ١٢٣ ٤٥٦"));
+            Assert.Equal("0599123456", DoubleShoter.Services.LoyaltyService.NormalizePhone("+970599123456"));
+            Assert.Equal("0599123456", DoubleShoter.Services.LoyaltyService.NormalizePhone("+972599123456"));
+        }
 
-            var localUsersOnPc2 = new System.Collections.Generic.List<DoubleShoter.Models.User>
+        [Fact]
+        public void BarcodeScannerBuffer_DetectsFastLaserScan_AndIgnoresSlowManualTyping()
+        {
+            var scanner = new DoubleShoter.Helpers.BarcodeScannerBuffer(maxInterKeyMs: 80);
+            string? scanned = null;
+            scanner.BarcodeScanned += code => scanned = code;
+
+            long t = 1000;
+            foreach (char ch in "RM-482910")
             {
-                new DoubleShoter.Models.User { Id = 1, Username = "حسين (مدير)", Pin = "9876", Role = "Admin" },
-                new DoubleShoter.Models.User { Id = 3, Username = "علي (جارسون)", Pin = "4455", Role = "Waiter" },
-                new DoubleShoter.Models.User { Id = 4, Username = "كاشير", Pin = "2222", Role = "Cashier" }
+                scanner.FeedChar(ch, t);
+                t += 15; // typical USB barcode scanner: 10-25ms per char
+            }
+            scanner.FeedEnter(t + 15);
+            Assert.Equal("RM-482910", scanned);
+
+            // Slow human typing must NOT trigger laser barcode scan
+            scanned = null;
+            t = 5000;
+            foreach (char ch in "RM-123456")
+            {
+                scanner.FeedChar(ch, t);
+                t += 220; // slow human typing
+            }
+            scanner.FeedEnter(t + 220);
+            Assert.Null(scanned);
+        }
+
+        [Fact]
+        public void CalculateEarnedLoyalty_RespectsAdminConfigurableMode_PointsStampsAndBoth()
+        {
+            var pointsOnly = new DoubleShoter.Models.LoyaltySettings
+            {
+                Mode = "Points",
+                CurrencyUnit = 5.0,
+                PointsPerCurrency = 2.0,
+                StampMinOrder = 15.0
             };
+            var res1 = DoubleShoter.Services.LoyaltyService.CalculateEarnedLoyalty(pointsOnly, orderTotal: 25.0);
+            Assert.Equal(10, res1.PointsEarned);
+            Assert.Equal(0, res1.StampsEarned);
 
-            string mergedJson = DoubleShoter.Services.SupabaseSyncService.BuildMergedGarsonWaitersJson(existingCloudWaiters, localUsersOnPc2);
+            var stampsOnly = new DoubleShoter.Models.LoyaltySettings
+            {
+                Mode = "Stamps",
+                CurrencyUnit = 1.0,
+                PointsPerCurrency = 1.0,
+                StampMinOrder = 20.0
+            };
+            var res2 = DoubleShoter.Services.LoyaltyService.CalculateEarnedLoyalty(stampsOnly, orderTotal: 19.0);
+            Assert.Equal(0, res2.PointsEarned);
+            Assert.Equal(0, res2.StampsEarned);
+            var res3 = DoubleShoter.Services.LoyaltyService.CalculateEarnedLoyalty(stampsOnly, orderTotal: 22.0);
+            Assert.Equal(0, res3.PointsEarned);
+            Assert.Equal(1, res3.StampsEarned);
 
-            Assert.Contains("shop_admin_hash_1234", mergedJson);
-            Assert.DoesNotContain(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("9876"), mergedJson);
-            Assert.Contains(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("4455"), mergedJson);
-            Assert.DoesNotContain(DoubleShoter.Services.SupabaseSyncService.ComputeWaiterPinHash("2222"), mergedJson);
+            var both = new DoubleShoter.Models.LoyaltySettings
+            {
+                Mode = "Both",
+                CurrencyUnit = 1.0,
+                PointsPerCurrency = 1.0,
+                StampMinOrder = 10.0
+            };
+            var res4 = DoubleShoter.Services.LoyaltyService.CalculateEarnedLoyalty(both, orderTotal: 34.5);
+            Assert.Equal(34, res4.PointsEarned);
+            Assert.Equal(1, res4.StampsEarned);
+        }
+
+        [Fact]
+        public void CalculateRewardDiscount_ComputesFreeDrinkPercentAndFixedSafelyWithoutOverDiscount()
+        {
+            var freeDrink = new DoubleShoter.Models.CustomerReward { RewardType = "FreeDrink", RewardValue = 15.0 };
+            Assert.Equal(15.0, DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(freeDrink, 40.0), 2);
+            Assert.Equal(10.0, DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(freeDrink, 10.0), 2);
+
+            var percent = new DoubleShoter.Models.CustomerReward { RewardType = "PercentDiscount", RewardValue = 20.0 };
+            Assert.Equal(8.0, DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(percent, 40.0), 2);
+
+            var fixedAmt = new DoubleShoter.Models.CustomerReward { RewardType = "FixedDiscount", RewardValue = 50.0 };
+            Assert.Equal(30.0, DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(fixedAmt, 30.0), 2);
         }
     }
 }

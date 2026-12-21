@@ -298,6 +298,209 @@ namespace DoubleShoter.ViewModels
             NotifyOrderHeaderChanged();
         }
 
+        private readonly Dictionary<int, OrderLoyaltyAttachment> _loyaltyByOrderId = new();
+
+        [ObservableProperty] private bool _hasAttachedCustomer = false;
+        [ObservableProperty] private string _attachedCustomerBannerText = string.Empty;
+        [ObservableProperty] private string _attachedRewardBannerText = string.Empty;
+        [ObservableProperty] private bool _hasAttachedReward = false;
+
+        private void SyncLoyaltyBannerForActiveOrder()
+        {
+            if (ActiveOrder != null && _loyaltyByOrderId.TryGetValue(ActiveOrder.Id, out var att))
+            {
+                HasAttachedCustomer = true;
+                AttachedCustomerBannerText = $"⭐ {att.Customer.FullName} ({att.Customer.CardCode}) • {att.Customer.Points} نقطة | {att.Customer.Stamps} ختم";
+                if (att.SelectedReward != null)
+                {
+                    HasAttachedReward = true;
+                    AttachedRewardBannerText = $"🎁 هدية مطبّقة: {att.SelectedReward.Title} (خصم {att.RewardDiscountAmount:F2} ₪)";
+                }
+                else
+                {
+                    HasAttachedReward = false;
+                    AttachedRewardBannerText = string.Empty;
+                }
+            }
+            else
+            {
+                HasAttachedCustomer = false;
+                AttachedCustomerBannerText = string.Empty;
+                HasAttachedReward = false;
+                AttachedRewardBannerText = string.Empty;
+            }
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task OpenCustomerScanDialog()
+        {
+            await OpenCustomerScanWithCodeAsync(null);
+        }
+
+        public async System.Threading.Tasks.Task OpenCustomerScanWithCodeAsync(string? scannedCode)
+        {
+            var targets = new List<DoubleShoter.Views.LoyaltyTargetOption>();
+            DoubleShoter.Views.LoyaltyTargetOption? defaultTarget = null;
+
+            // Include currently selected table or takeaway first
+            if (SelectedTable != null && SelectedTable.IsTakeaway && ActiveOrder != null)
+            {
+                defaultTarget = new DoubleShoter.Views.LoyaltyTargetOption
+                {
+                    TableId = 0,
+                    TableNumber = 0,
+                    OrderId = ActiveOrder.Id,
+                    IsTakeaway = true,
+                    DisplayLabel = $"📦 الطلب السفري الحالي (#{ActiveOrder.Id}) — الإجمالي {ActiveOrderTotal:F2} ₪"
+                };
+                targets.Add(defaultTarget);
+            }
+            else if (SelectedTable != null && !SelectedTable.IsTakeaway)
+            {
+                defaultTarget = new DoubleShoter.Views.LoyaltyTargetOption
+                {
+                    TableId = SelectedTable.Id,
+                    TableNumber = SelectedTable.Number,
+                    OrderId = ActiveOrder?.Id ?? SelectedTable.CurrentOrderId ?? 0,
+                    IsTakeaway = false,
+                    DisplayLabel = $"🪑 الطاولة الحالية (طاولة {SelectedTable.Number})" + (ActiveOrder != null ? $" — الإجمالي {ActiveOrderTotal:F2} ₪" : " (سيتم فتحها)")
+                };
+                targets.Add(defaultTarget);
+            }
+
+            // Include all other occupied tables
+            foreach (var t in _allMasterTables.Where(t => t.Status == "Occupied" && t.CurrentOrderId.HasValue))
+            {
+                if (defaultTarget != null && !defaultTarget.IsTakeaway && defaultTarget.TableId == t.Id) continue;
+                targets.Add(new DoubleShoter.Views.LoyaltyTargetOption
+                {
+                    TableId = t.Id,
+                    TableNumber = t.Number,
+                    OrderId = t.CurrentOrderId!.Value,
+                    IsTakeaway = false,
+                    DisplayLabel = $"🪑 طاولة {t.Number} (طلب #{t.CurrentOrderId.Value})"
+                });
+            }
+
+            // Include all active takeaway orders
+            foreach (var tk in ActiveTakeawayOrders)
+            {
+                if (defaultTarget != null && defaultTarget.IsTakeaway && defaultTarget.OrderId == tk.Id) continue;
+                targets.Add(new DoubleShoter.Views.LoyaltyTargetOption
+                {
+                    TableId = 0,
+                    TableNumber = 0,
+                    OrderId = tk.Id,
+                    IsTakeaway = true,
+                    DisplayLabel = $"📦 طلب سفري #{tk.Id} — {tk.Total:F2} ₪"
+                });
+            }
+
+            // Always allow creating/linking a quick Takeaway if nothing is open yet
+            if (targets.Count == 0)
+            {
+                var quickTk = new DoubleShoter.Views.LoyaltyTargetOption
+                {
+                    TableId = 0,
+                    TableNumber = 0,
+                    OrderId = 0,
+                    IsTakeaway = true,
+                    DisplayLabel = "📦 فتح طلب سفري جديد وربطه بهذا الزبون"
+                };
+                targets.Add(quickTk);
+                defaultTarget = quickTk;
+            }
+
+            var dialog = new DoubleShoter.Views.CustomerScanDialog(scannedCode, targets, defaultTarget)
+            {
+                Owner = Application.Current.MainWindow
+            };
+            bool? res = dialog.ShowDialog();
+
+            if (dialog.OpenCustomerProfileRequested && dialog.SelectedCustomer != null)
+            {
+                _mainViewModel.NavigateToLoyaltyCustomer(dialog.SelectedCustomer.Id);
+                return;
+            }
+
+            if (res != true || dialog.SelectedCustomer == null || dialog.SelectedTarget == null)
+            {
+                return;
+            }
+
+            var target = dialog.SelectedTarget;
+            if (target.IsTakeaway)
+            {
+                if (target.OrderId == 0)
+                {
+                    await OpenTakeaway(null);
+                }
+                else
+                {
+                    var tk = ActiveTakeawayOrders.FirstOrDefault(o => o.Id == target.OrderId);
+                    if (tk != null) await OpenTakeaway(tk);
+                }
+            }
+            else
+            {
+                var tbl = _allMasterTables.FirstOrDefault(t => t.Id == target.TableId);
+                if (tbl != null)
+                {
+                    await SelectTable(tbl);
+                    if (ActiveOrder == null)
+                    {
+                        await OpenTable();
+                    }
+                }
+            }
+
+            if (ActiveOrder == null) return;
+
+            double rewardDiscount = 0;
+            if (dialog.SelectedReward != null)
+            {
+                rewardDiscount = DoubleShoter.Services.LoyaltyService.CalculateRewardDiscount(dialog.SelectedReward, ActiveOrderSubtotal);
+                if (rewardDiscount > 0)
+                {
+                    ActiveOrderDiscount = Math.Round(Math.Min(ActiveOrderSubtotal, rewardDiscount), 2);
+                    CalculateTotal();
+                    await SaveActiveOrder();
+                }
+            }
+
+            _loyaltyByOrderId[ActiveOrder.Id] = new OrderLoyaltyAttachment
+            {
+                Customer = dialog.SelectedCustomer,
+                SelectedReward = dialog.SelectedReward,
+                RewardDiscountAmount = rewardDiscount
+            };
+
+            SyncLoyaltyBannerForActiveOrder();
+            DoubleShoter.Helpers.SoundHelper.PlaySuccess();
+            ToastManager.ShowSuccess(
+                dialog.SelectedReward != null
+                    ? $"تم ربط {dialog.SelectedCustomer.FullName} وتطبيق هدية ({dialog.SelectedReward.Title}) بنجاح!"
+                    : $"تم ربط كرت الزبون ({dialog.SelectedCustomer.FullName}) بالفاتورة — ستُضاف نقاطه تلقائياً عند الدفع.",
+                "ROMA Club");
+        }
+
+        [RelayCommand]
+        private async System.Threading.Tasks.Task DetachLoyaltyCustomer()
+        {
+            if (ActiveOrder == null) return;
+            if (_loyaltyByOrderId.Remove(ActiveOrder.Id, out var old))
+            {
+                if (old.SelectedReward != null && old.RewardDiscountAmount > 0)
+                {
+                    ActiveOrderDiscount = Math.Max(0, Math.Round(ActiveOrderDiscount - old.RewardDiscountAmount, 2));
+                    CalculateTotal();
+                    await SaveActiveOrder();
+                }
+                SyncLoyaltyBannerForActiveOrder();
+                ToastManager.ShowInfo("تم فك ربط كرت الزبون عن هذه الفاتورة.", "ROMA Club");
+            }
+        }
+
         private void NotifyOrderHeaderChanged()
         {
             OnPropertyChanged(nameof(CurrentOrderDisplayTitle));
@@ -306,6 +509,7 @@ namespace DoubleShoter.ViewModels
             OnPropertyChanged(nameof(IsTakeawayActive));
             OnPropertyChanged(nameof(ActiveOrderSubtotal));
             OnPropertyChanged(nameof(IsDiscountApplied));
+            SyncLoyaltyBannerForActiveOrder();
         }
 
         private void CancelPendingCloudSync(int tableNumber)
@@ -1151,9 +1355,6 @@ namespace DoubleShoter.ViewModels
                     _posSemaphore.Release();
                 }
 
-                // Cloud sync
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.TransferTableInCloudAsync(sourceTableId, sourceTableNum, targetTableId, targetTableNum, orderId, cashierName);
-
                 DoubleShoter.Helpers.SoundHelper.PlaySuccess();
                 MessageBox.Show($"تم نقل الطلب بنجاح من طاولة {sourceTableNum} إلى طاولة {targetTableNum}.", "تم النقل", MessageBoxButton.OK, MessageBoxImage.Information);
 
@@ -1218,13 +1419,6 @@ namespace DoubleShoter.ViewModels
                 {
                     _posSemaphore.Release();
                 }
-
-                // Cloud sync including preserved discount and merged notes
-                var mergedItems = freshTargetOrder != null ? (JsonSerializer.Deserialize<List<OrderItem>>(freshTargetOrder.ItemsJson) ?? new List<OrderItem>()) : new List<OrderItem>();
-                var newTotal = freshTargetOrder?.Total ?? 0;
-                var newDiscount = freshTargetOrder?.Discount ?? 0;
-                var newNotes = freshTargetOrder?.Notes ?? string.Empty;
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.MergeTablesInCloudAsync(sourceTableId, sourceTableNum, targetTableId, targetTableNum, sourceOrderId, targetOrderId, mergedItems, newTotal, cashierName, newDiscount, newNotes);
 
                 DoubleShoter.Helpers.SoundHelper.PlaySuccess();
                 MessageBox.Show($"تم دمج طاولة {sourceTableNum} مع طاولة {targetTableNum} بنجاح.", "تم الدمج", MessageBoxButton.OK, MessageBoxImage.Information);
@@ -1446,13 +1640,42 @@ namespace DoubleShoter.ViewModels
 
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CloseTableAndPay(tableId, orderId, paymentMethod, userId, debtorId, debtNotes));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "دفع وإنهاء طلب", $"دفع وإغلاق {tableDesc} بمبلغ {total:F2} ₪ باستخدام {methodAr}" + (paymentMethod == "Debt" ? $" (على حساب الزبون: {debtorName})" : "")));
-                
-                // Realtime Cloud Sync: Free Table on Waiters' phones (only for actual tables)
-                if (!isTakeaway)
+
+                // Award ROMA Club Loyalty points/stamps & redeem gift if a customer card was linked to this order
+                if (_loyaltyByOrderId.Remove(orderId, out var loyaltyAtt))
                 {
-                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, tableNumber, orderId, "Paid");
+                    int loyaltyTableNum = isTakeaway ? 0 : tableNumber;
+                    _ = System.Threading.Tasks.Task.Run(async () =>
+                    {
+                        try
+                        {
+                            var awardRes = await DoubleShoter.Services.LoyaltyService.Instance.AwardLoyaltyForOrderAsync(
+                                loyaltyAtt.Customer.Id,
+                                total,
+                                orderId,
+                                loyaltyTableNum,
+                                cashierUsername,
+                                loyaltyAtt.SelectedReward?.Id);
+
+                            if (awardRes.Ok)
+                            {
+                                Application.Current?.Dispatcher.BeginInvoke(() =>
+                                {
+                                    string msg = awardRes.UnlockedCount > 0
+                                        ? $"🎉 مبروك! فتح الزبون {loyaltyAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
+                                        : $"⭐ تم تحديث كرت {loyaltyAtt.Customer.FullName} (نقاط: {awardRes.NewPoints} | أختام: {awardRes.NewStamps}) وإرسال إشعار لهاتفه.";
+                                    ToastManager.ShowSuccess(msg, "ROMA Club");
+                                });
+                            }
+                        }
+                        catch (Exception exLoyalty)
+                        {
+                            System.Diagnostics.Debug.WriteLine($"Loyalty award failed: {exLoyalty.Message}");
+                        }
+                    });
                 }
-                else
+
+                if (isTakeaway)
                 {
                     var existingTakeaway = ActiveTakeawayOrders.FirstOrDefault(o => o.Id == orderId);
                     if (existingTakeaway != null)
@@ -1592,9 +1815,7 @@ namespace DoubleShoter.ViewModels
 
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "إخلاء طاولة وإلغاء طلب", $"إلغاء وإخلاء طاولة {tableNumber} وإلغاء الطلب النشط رقم {orderId}"));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CancelActiveOrderAndFreeTable(tableId, orderId));
-                
-                // Realtime Cloud Sync: Free Table on Waiters' phones
-                _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(tableId, tableNumber, orderId, "Cancelled");
+                if (orderId.HasValue) _loyaltyByOrderId.Remove(orderId.Value);
 
                 // Play Sound
                 DoubleShoter.Helpers.SoundHelper.PlayReject();
@@ -1667,38 +1888,8 @@ namespace DoubleShoter.ViewModels
             ActiveOrder.Discount = discount;
             ActiveOrder.Notes = notes;
 
-            // 2. Await local SQLite write so rapid sequential actions & PayAndClose never race against stale writes
+            // 2. Await local SQLite write (DatabaseHelper automatically marks unified cloud sync dirty)
             await System.Threading.Tasks.Task.Run(() => DatabaseHelper.UpdateActiveOrderItems(orderId, items, total, discount, notes));
-
-            // 3. Debounce Cloud sync per table (400ms) so editing Table 1 then Table 2 never cancels Table 1's sync!
-            if (tableNumber > 0)
-            {
-                var newCts = new System.Threading.CancellationTokenSource();
-                _saveOrderCtsByTable.AddOrUpdate(
-                    tableNumber,
-                    newCts,
-                    (_, oldCts) =>
-                    {
-                        try { oldCts.Cancel(); oldCts.Dispose(); } catch { }
-                        return newCts;
-                    });
-                var token = newCts.Token;
-
-                _ = System.Threading.Tasks.Task.Run(async () =>
-                {
-                    try
-                    {
-                        await System.Threading.Tasks.Task.Delay(400, token);
-                        if (token.IsCancellationRequested) return;
-                        await DoubleShoter.Services.SupabaseSyncService.Instance.SyncOrderToCloudAsync(tableId, tableNumber, cashierUsername, items, total, discount, notes);
-                    }
-                    catch (OperationCanceledException) { }
-                    catch (Exception ex)
-                    {
-                        System.Diagnostics.Debug.WriteLine($"Error in SaveActiveOrder Cloud sync: {ex.Message}");
-                    }
-                });
-            }
         }
 
         [RelayCommand]

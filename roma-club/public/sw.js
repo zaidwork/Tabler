@@ -1,0 +1,96 @@
+// ROMA Club Customer PWA Service Worker v4.0 (Offline Shell + Real Web Push)
+const CACHE_NAME = 'roma-club-v4.0';
+const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.png', '/logo.png'];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE_NAME)
+      .then((cache) => cache.addAll(SHELL_ASSETS))
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin || url.pathname === '/sw.js') return;
+
+  event.respondWith(
+    fetch(event.request)
+      .then((res) => {
+        if (res && res.status === 200 && res.type === 'basic') {
+          const clone = res.clone();
+          caches.open(CACHE_NAME).then((c) => c.put(event.request, clone).catch(() => {}));
+        }
+        return res;
+      })
+      .catch(async () => {
+        const cached = await caches.match(event.request);
+        if (cached) return cached;
+        if (event.request.headers.get('accept')?.includes('text/html')) {
+          return (await caches.match('/index.html')) || Response.error();
+        }
+        return Response.error();
+      })
+  );
+});
+
+// Real Web Push Handler (delivers notifications even when screen is locked!)
+self.addEventListener('push', (event) => {
+  let data = {
+    title: 'ROMA Cafe ☕',
+    body: 'لديك تحديث جديد في بطاقة ROMA Club!',
+    url: '/',
+    icon: '/icon.png',
+    badge: '/icon.png',
+    tag: 'roma-club',
+  };
+
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      data = { ...data, ...parsed };
+    } catch {
+      data.body = event.data.text() || data.body;
+    }
+  }
+
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: data.icon || '/icon.png',
+      badge: data.badge || '/icon.png',
+      tag: data.tag || 'roma-club',
+      dir: 'rtl',
+      lang: 'ar',
+      vibrate: [150, 80, 150],
+      data: { url: data.url || '/' },
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification?.data?.url || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          client.focus();
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(targetUrl);
+      }
+    })
+  );
+});

@@ -2,14 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using DoubleShoter.DataAccess;
-using DoubleShoter.Helpers;
-using DoubleShoter.Models;
 
 namespace DoubleShoter.Services
 {
@@ -67,120 +64,6 @@ namespace DoubleShoter.Services
             return CloudSyncAction.NoOp;
         }
 
-        /// <summary>
-        /// Builds the Garson cloud waiters_json payload by syncing ONLY Waiter-role accounts,
-        /// strictly preserving existing cloud Admin entries so changing an Admin's local POS password
-        /// on PC #2 NEVER leaks to PC #1 or overwrites the cafe's existing Garson Admin hash!
-        /// </summary>
-        public static string BuildMergedGarsonWaitersJson(string? existingCloudWaitersJson, IEnumerable<User> localUsers)
-        {
-            var merged = new List<Dictionary<string, object?>>();
-
-            // 1. Preserve existing Admin entries already in cloud waiters_json (never clobber from another PC!)
-            if (!string.IsNullOrWhiteSpace(existingCloudWaitersJson))
-            {
-                try
-                {
-                    using var doc = JsonDocument.Parse(existingCloudWaitersJson);
-                    if (doc.RootElement.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var elem in doc.RootElement.EnumerateArray())
-                        {
-                            if (elem.ValueKind != JsonValueKind.Object) continue;
-                            string role = elem.TryGetProperty("role", out var rProp) ? (rProp.GetString() ?? "") : "";
-                            if (ViewModels.MainViewModel.IsAdminRole(role))
-                            {
-                                var entry = new Dictionary<string, object?>();
-                                if (elem.TryGetProperty("id", out var idProp) && idProp.TryGetInt32(out int idVal)) entry["id"] = idVal;
-                                if (elem.TryGetProperty("name", out var nProp)) entry["name"] = nProp.GetString() ?? "";
-                                if (elem.TryGetProperty("pinHash", out var phProp)) entry["pinHash"] = phProp.GetString() ?? "";
-                                entry["role"] = role;
-                                if (entry.ContainsKey("pinHash") && !string.IsNullOrWhiteSpace(entry["pinHash"]?.ToString()))
-                                {
-                                    merged.Add(entry);
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-            }
-
-            // 2. Append strictly Waiter-role accounts (hashed PINs only, never Cashiers, never local Admin PINs)
-            foreach (var u in localUsers ?? Array.Empty<User>())
-            {
-                if (string.IsNullOrWhiteSpace(u.Pin)) continue;
-                if (!IsWaiterOnlyRole(u.Role)) continue;
-
-                merged.Add(new Dictionary<string, object?>
-                {
-                    ["id"] = u.Id,
-                    ["name"] = u.Username,
-                    ["pinHash"] = ComputeWaiterPinHash(u.Pin),
-                    ["role"] = u.Role
-                });
-            }
-
-            return JsonSerializer.Serialize(merged);
-        }
-
-        public static bool IsWaiterOnlyRole(string? role)
-        {
-            if (string.IsNullOrWhiteSpace(role)) return false;
-            string r = role.Trim();
-            return r.Equals("Waiter", StringComparison.OrdinalIgnoreCase) ||
-                   r == "جارسون" ||
-                   r == "جرسون";
-        }
-
-        /// <summary>
-        /// Explicitly syncs ONLY Waiter-role PIN hashes to Garson (omerta_menu.waiters_json),
-        /// never syncing or overwriting local POS Admin/Cashier passwords across PCs.
-        /// </summary>
-        public async Task SyncWaitersToGarsonCloudAsync()
-        {
-            if (!IsConfigured()) return;
-            try
-            {
-                string existingWaitersJson = "[]";
-                using (var getReq = CreateRequest(HttpMethod.Get, "omerta_menu?id=eq.1&select=waiters_json"))
-                using (var getRes = await _http.SendAsync(getReq).ConfigureAwait(false))
-                {
-                    if (getRes.IsSuccessStatusCode)
-                    {
-                        string body = await getRes.Content.ReadAsStringAsync().ConfigureAwait(false);
-                        using var doc = JsonDocument.Parse(body);
-                        if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0 &&
-                            doc.RootElement[0].TryGetProperty("waiters_json", out var wProp))
-                        {
-                            existingWaitersJson = wProp.GetRawText();
-                        }
-                    }
-                }
-
-                var localUsers = DatabaseHelper.GetUsers();
-                string mergedWaitersRaw = BuildMergedGarsonWaitersJson(existingWaitersJson, localUsers);
-                using var parsedWaiters = JsonDocument.Parse(mergedWaitersRaw);
-
-                var payload = new
-                {
-                    waiters_json = parsedWaiters.RootElement,
-                    updated_at = DateTime.UtcNow
-                };
-
-                using var patchReq = CreateRequest(HttpMethod.Patch, "omerta_menu?id=eq.1", payload, preferMinimal: true);
-                using var patchRes = await _http.SendAsync(patchReq).ConfigureAwait(false);
-                if (!patchRes.IsSuccessStatusCode)
-                {
-                    System.Diagnostics.Debug.WriteLine($"SyncWaitersToGarsonCloudAsync HTTP {(int)patchRes.StatusCode}");
-                }
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"SyncWaitersToGarsonCloudAsync failed: {ex.Message}");
-            }
-        }
-
         private void OnLocalDomainMutated(string domain)
         {
             if (!_isRunning || !IsConfigured()) return;
@@ -217,7 +100,7 @@ namespace DoubleShoter.Services
 
         /// <summary>
         /// Performs one complete, pull-first bidirectional sync cycle across all 8 business domains
-        /// (strictly excluding local users/PINs) with optimistic locking and offline conflict merge.
+        /// (strictly excluding local POS users/PINs) with optimistic locking and offline conflict merge.
         /// </summary>
         private async Task<bool> SyncAllDomainsCycleAsync(CancellationToken ct)
         {
@@ -225,7 +108,7 @@ namespace DoubleShoter.Services
 
             if (!await _domainSyncLock.WaitAsync(0, ct).ConfigureAwait(false))
             {
-                return true; // Another sync cycle is already running
+                return true;
             }
 
             try
@@ -233,7 +116,6 @@ namespace DoubleShoter.Services
                 string myDeviceId = DatabaseHelper.GetOrCreateSyncDeviceId();
                 bool hasLocalBusinessData = DatabaseHelper.HasLocalBusinessData();
 
-                // 1. Lightweight metadata poll (~400 bytes total across all 8 domains!)
                 using var metaReq = CreateRequest(HttpMethod.Get, "roma_sync_domains?select=domain,revision,updated_by_device");
                 using var metaRes = await _http.SendAsync(metaReq, ct).ConfigureAwait(false);
                 if (!metaRes.IsSuccessStatusCode)
@@ -262,8 +144,6 @@ namespace DoubleShoter.Services
                 }
 
                 var pulledDomains = new List<string>();
-                bool pushedMenu = false;
-                bool pushedTables = false;
 
                 foreach (var domain in DatabaseHelper.SyncDomainNames)
                 {
@@ -292,12 +172,7 @@ namespace DoubleShoter.Services
                         case CloudSyncAction.BootstrapPush:
                         case CloudSyncAction.Push:
                             {
-                                bool pushed = await PushDomainWithConflictRetryAsync(domain, cloudRev, myDeviceId, ct).ConfigureAwait(false);
-                                if (pushed)
-                                {
-                                    if (domain == "menu") pushedMenu = true;
-                                    if (domain == "tables") pushedTables = true;
-                                }
+                                await PushDomainWithConflictRetryAsync(domain, cloudRev, myDeviceId, ct).ConfigureAwait(false);
                                 break;
                             }
 
@@ -307,26 +182,11 @@ namespace DoubleShoter.Services
                                 if (fetched.HasValue && DatabaseHelper.MergeCloudDomainJson(domain, fetched.Value.PayloadJson, fetched.Value.Revision))
                                 {
                                     pulledDomains.Add(domain);
-                                    bool pushed = await PushDomainWithConflictRetryAsync(domain, fetched.Value.Revision, myDeviceId, ct).ConfigureAwait(false);
-                                    if (pushed)
-                                    {
-                                        if (domain == "menu") pushedMenu = true;
-                                        if (domain == "tables") pushedTables = true;
-                                    }
+                                    await PushDomainWithConflictRetryAsync(domain, fetched.Value.Revision, myDeviceId, ct).ConfigureAwait(false);
                                 }
                                 break;
                             }
                     }
-                }
-
-                // Keep Garson projection tables updated whenever menu or tables were pushed
-                if (pushedMenu)
-                {
-                    await PushMenuToCloudAsync().ConfigureAwait(false);
-                }
-                if (pushedTables)
-                {
-                    await SyncTablesToCloudAsync().ConfigureAwait(false);
                 }
 
                 if (pulledDomains.Count > 0)

@@ -700,7 +700,6 @@ namespace DoubleShoter.ViewModels
                 cat.ImagePath = CategoryImagePath;
 
                 DatabaseHelper.SaveCategory(cat);
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 
                 SelectedCategory = null; // Clear form
                 NewCategoryName = string.Empty;
@@ -724,7 +723,6 @@ namespace DoubleShoter.ViewModels
                 {
                     category.IsArchived = true;
                     DatabaseHelper.SaveCategory(category);
-                    _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                     LoadData();
                 }
                 catch (Exception ex)
@@ -827,7 +825,6 @@ namespace DoubleShoter.ViewModels
                 prod.ImagePath = ProductImagePath;
 
                 DatabaseHelper.SaveProduct(prod);
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 ClearProductForm();
                 LoadData();
                 MessageBox.Show("تم حفظ المنتج بنجاح.");
@@ -876,7 +873,6 @@ namespace DoubleShoter.ViewModels
                 {
                     prod.IsArchived = true;
                     DatabaseHelper.SaveProduct(prod);
-                    _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                     LoadData();
                 }
                 catch (Exception ex)
@@ -1013,7 +1009,7 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.WipeTransactionalData();
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+                _ = Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
                 MessageBox.Show("تمت تهيئة النظام ومسح البيانات الحركية بنجاح! سيتم الآن تسجيل الخروج للعودة إلى واجهة الدخول.", "نجاح العملية", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
                 
                 _mainViewModel.NavigateToLogin();
@@ -1040,7 +1036,7 @@ namespace DoubleShoter.ViewModels
             SettingsHelper.Current.AutoCloudSync = AutoCloudSync;
 
             SettingsHelper.Save();
-            _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
+            _ = Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
             ToastManager.ShowSuccess("تم حفظ إعدادات الطابعات والربط السحابي بنجاح.", "إعدادات النظام");
         }
 
@@ -1053,9 +1049,8 @@ namespace DoubleShoter.ViewModels
             {
                 DatabaseHelper.MarkDomainDirty("menu", "tables", "inventory", "shifts", "orders", "expenses", "debts");
                 await Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
-                await Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
             }
-            ToastManager.ShowSuccess("تمت المزامنة الشاملة لكافة البيانات والمنيو مع السحابة والأجهزة الأخرى بنجاح (مع بقاء كلمات السر محلية لكل جهاز)!", "مزامنة سحابية شاملة");
+            ToastManager.ShowSuccess("تمت المزامنة السحابية الموحدة بنجاح (مع بقاء كلمات السر محلية لكل جهاز)!", "مزامنة سحابية");
         }
 
         [RelayCommand]
@@ -1376,8 +1371,6 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.AddTable(number);
-                _ = Services.SupabaseSyncService.Instance.SyncTablesToCloudAsync();
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 NewTableNumberString = string.Empty;
                 LoadData();
                 MessageBox.Show($"تمت إضافة طاولة رقم {number} بنجاح.");
@@ -1405,8 +1398,6 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.DeleteTable(table.Id);
-                _ = Services.SupabaseSyncService.Instance.SyncTablesToCloudAsync();
-                _ = Services.SupabaseSyncService.Instance.PushMenuToCloudAsync();
                 LoadData();
                 MessageBox.Show("تم حذف الطاولة بنجاح.", "نجاح العملية", MessageBoxButton.OK, MessageBoxImage.Information, MessageBoxResult.OK, MessageBoxOptions.RightAlign | MessageBoxOptions.RtlReading);
             }
@@ -1458,13 +1449,8 @@ namespace DoubleShoter.ViewModels
                 user.Role = UserRole;
 
                 DatabaseHelper.SaveUser(user);
-                
-                // Keep POS Admin/Cashier passwords strictly local per PC!
-                // Only sync Waiter-role PIN hashes to Garson phones (never syncing local Admin passwords across PCs).
-                if (DoubleShoter.Services.SupabaseSyncService.IsWaiterOnlyRole(user.Role))
-                {
-                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncWaitersToGarsonCloudAsync();
-                }
+
+                // POS user PINs are strictly local per device (legacy Garson sync removed)
 
                 // Reload data
                 LoadData();
@@ -1513,12 +1499,8 @@ namespace DoubleShoter.ViewModels
             try
             {
                 DatabaseHelper.DeleteUser(user.Id);
-                
-                // Keep POS Admin/Cashier passwords strictly local per PC; sync Waiter deletions to Garson phones only
-                if (DoubleShoter.Services.SupabaseSyncService.IsWaiterOnlyRole(user.Role))
-                {
-                    _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncWaitersToGarsonCloudAsync();
-                }
+
+                // POS user accounts & PINs are strictly local per device
 
                 LoadData();
                 if (SelectedUser?.Id == user.Id)

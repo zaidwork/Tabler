@@ -1,0 +1,482 @@
+<UserControl x:Class="DoubleShoter.Views.LoyaltyView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:materialDesign="http://materialdesigninxaml.net/winfx/xaml/themes"
+             FlowDirection="RightToLeft"
+             Background="{StaticResource CoffeeCreamBrush}">
+
+    <Grid Margin="18">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- Header Bar -->
+        <Border Grid.Row="0" Background="{StaticResource CoffeeDeepBrush}" CornerRadius="14" Padding="18,14" Margin="0,0,0,14">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal">
+                        <materialDesign:PackIcon Kind="CardAccountDetailsStar" Width="26" Height="26" Foreground="#F3D5B5" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                        <TextBlock Text="منظومة الزبائن والولاء — ROMA Club" FontSize="20" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <TextBlock Text="{Binding StatusBanner}" FontSize="12" Foreground="#E5D8CC" Margin="0,4,0,0"/>
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Background="#2A0B10" CornerRadius="10" Padding="12,6" Margin="0,0,10,0">
+                        <StackPanel>
+                            <TextBlock Text="إجمالي الأعضاء" FontSize="10" Foreground="#C9937E" HorizontalAlignment="Center"/>
+                            <TextBlock Text="{Binding TotalMembersCount}" FontSize="17" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="#2A0B10" CornerRadius="10" Padding="12,6" Margin="0,0,12,0">
+                        <StackPanel>
+                            <TextBlock Text="إجمالي الزيارات" FontSize="10" Foreground="#C9937E" HorizontalAlignment="Center"/>
+                            <TextBlock Text="{Binding TotalVisitsSum}" FontSize="17" FontWeight="Bold" Foreground="White" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="40" Padding="14,0" Command="{Binding LoadAllCommand}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <materialDesign:PackIcon Kind="Refresh" Width="17" Height="17" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
+                            <TextBlock Text="تحديث" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- Main 3-Tab Workspace -->
+        <TabControl Grid.Row="1" Background="Transparent" BorderThickness="0" FontFamily="{StaticResource CairoFont}">
+
+            <!-- TAB 1: CUSTOMERS DIRECTORY, PROFILE & MANUAL GIFTS -->
+            <TabItem Header="👥 سجل الزبائن والهدايا اليدوية" FontSize="14" FontWeight="Bold" Padding="16,8">
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="360"/>
+                        <ColumnDefinition Width="14"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: Search + Customer List -->
+                    <Border Grid.Column="0" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="12" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+
+                            <TextBox Grid.Row="0" Text="{Binding SearchQuery, UpdateSourceTrigger=PropertyChanged}" Height="40" Margin="0,0,0,10"
+                                     ToolTip="ابحث بالاسم أو رقم الهاتف أو كود الكرت (RM-...)"/>
+
+                            <ListBox Grid.Row="1" ItemsSource="{Binding Customers}" SelectedItem="{Binding SelectedCustomer}"
+                                     BorderThickness="0" Background="Transparent" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="10" Margin="0,0,0,6" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                            <Grid>
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <Grid Grid.Row="0">
+                                                    <TextBlock Text="{Binding FullName}" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                                    <TextBlock Text="{Binding TierArabic}" HorizontalAlignment="Left" FontSize="11" FontWeight="Bold" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                                                </Grid>
+                                                <TextBlock Grid.Row="1" FontSize="11.5" Foreground="#555" Margin="0,2,0,0">
+                                                    <Run Text="📞 "/><Run Text="{Binding Phone}"/>
+                                                    <Run Text="   •   "/><Run Text="{Binding CardCode}" FontFamily="Consolas" FontWeight="Bold"/>
+                                                </TextBlock>
+                                                <TextBlock Grid.Row="2" FontSize="11.5" FontWeight="Bold" Foreground="#2D6A4F" Margin="0,3,0,0">
+                                                    <Run Text="⭐ "/><Run Text="{Binding Points}"/><Run Text=" نقطة   |   ☕ "/><Run Text="{Binding Stamps}"/><Run Text=" ختم   |   زيارات: "/><Run Text="{Binding TotalVisits}"/>
+                                                </TextBlock>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+                        </Grid>
+                    </Border>
+
+                    <!-- Right: Selected Customer Full Editor, Manual Gifts & History -->
+                    <ScrollViewer Grid.Column="2" VerticalScrollBarVisibility="Auto">
+                        <StackPanel Visibility="{Binding HasSelectedCustomer, Converter={StaticResource BooleanToVisibilityConverter}}">
+
+                            <!-- Profile Edit Card -->
+                            <Border Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,12" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,10">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding SelectedCustomer.FullName}" FontSize="18" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                            <Border Background="{StaticResource CoffeeDeepBrush}" CornerRadius="6" Padding="10,3" Margin="12,0,0,0" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding SelectedCustomer.CardCode}" Foreground="#F3D5B5" FontWeight="Bold" FontFamily="Consolas" FontSize="12"/>
+                                            </Border>
+                                        </StackPanel>
+                                        <Button HorizontalAlignment="Left" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource AlertBrush}" Height="34" Padding="12,0"
+                                                Command="{Binding ResetSelectedCustomerPasswordCommand}">
+                                            <TextBlock Text="🔑 تصفير كلمة المرور" FontSize="11.5" Foreground="White" FontWeight="Bold"/>
+                                        </Button>
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="الاسم الكامل:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                            <TextBox Text="{Binding EditFullName}" Height="38"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="رقم الهاتف:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                            <TextBox Text="{Binding EditPhone}" Height="38"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="تاريخ الميلاد (YYYY-MM-DD):" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                            <TextBox Text="{Binding EditBirthDate}" Height="38"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" HorizontalAlignment="Right" Padding="18,0"
+                                            Command="{Binding SaveCustomerProfileCommand}">
+                                        <TextBlock Text="💾 حفظ بيانات الزبون" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                                    </Button>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Manual Points/Stamps Adjust + Manual Gift Grant -->
+                            <Grid Margin="0,0,0,12">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="12"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+
+                                <!-- Manual Balance Adjustment -->
+                                <Border Grid.Column="0" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                    <StackPanel>
+                                        <TextBlock Text="⚖️ تعديل النقاط والأختام يدوياً" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,8"/>
+                                        <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="#2D6A4F" Margin="0,0,0,8">
+                                            <Run Text="الرصيد الحالي: "/><Run Text="{Binding SelectedCustomer.Points}"/><Run Text=" نقطة  •  "/><Run Text="{Binding SelectedCustomer.Stamps}"/><Run Text=" أختام"/>
+                                        </TextBlock>
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="تعديل النقاط (+ أو -):" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding AdjustPointsDelta}" Height="36"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="تعديل الأختام (+ أو -):" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding AdjustStampsDelta}" Height="36"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <TextBlock Text="السبب / ملاحظة:" FontSize="11" Margin="0,0,0,3"/>
+                                        <TextBox Text="{Binding AdjustNotes}" Height="36" Margin="0,0,0,10"/>
+                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="38" Command="{Binding ApplyManualBalanceAdjustCommand}">
+                                            <TextBlock Text="تطبيق التعديل اليدوي" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Grant Manual Gift / Discount -->
+                                <Border Grid.Column="2" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" BorderBrush="{StaticResource SuccessBrush}" BorderThickness="1.5">
+                                    <StackPanel>
+                                        <TextBlock Text="🎁 منح هدية أو خصم يدوياً للزبون" FontSize="14" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}" Margin="0,0,0,8"/>
+                                        <TextBlock Text="عنوان الهدية الظاهر للزبون:" FontSize="11" Margin="0,0,0,3"/>
+                                        <TextBox Text="{Binding NewGiftTitle}" Height="36" Margin="0,0,0,8"/>
+
+                                        <Grid Margin="0,0,0,8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.4*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="0.7*"/>
+                                                <ColumnDefinition Width="8"/>
+                                                <ColumnDefinition Width="0.7*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="النوع:" FontSize="11" Margin="0,0,0,3"/>
+                                                <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding NewGiftType}" Height="36"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="القيمة (₪/%):" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding NewGiftValue}" Height="36"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="4">
+                                                <TextBlock Text="صلاحية (يوم):" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding NewGiftExpiryDays}" Height="36"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <CheckBox IsChecked="{Binding NotifyOnManualGift}" Content="إرسال إشعار فوري للزبون على هاتفه بهذه الهدية" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,8"/>
+                                        <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="38" Command="{Binding GrantManualGiftCommand}">
+                                            <TextBlock Text="🎁 إضافة الهدية لكرت الزبون الآن" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+
+                            <!-- Rewards List -->
+                            <Border Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" Margin="0,0,0,12" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="🎟️ هدايا وكوبونات الزبون" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,8"/>
+                                    <DataGrid ItemsSource="{Binding SelectedCustomerRewards}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="200" HeadersVisibility="Column">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="الهدية" Binding="{Binding Title}" Width="*"/>
+                                            <DataGridTextColumn Header="النوع والقيمة" Binding="{Binding TypeDisplay}" Width="180"/>
+                                            <DataGridTextColumn Header="الحالة" Binding="{Binding StatusDisplay}" Width="95"/>
+                                            <DataGridTemplateColumn Header="إجراءات" Width="165">
+                                                <DataGridTemplateColumn.CellTemplate>
+                                                    <DataTemplate>
+                                                        <StackPanel Orientation="Horizontal">
+                                                            <Button Content="استُخدمت" Padding="8,2" Margin="0,0,4,0" Height="26" FontSize="11" Background="#2D6A4F" Foreground="White" BorderThickness="0"
+                                                                    Command="{Binding DataContext.MarkRewardRedeemedCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"/>
+                                                            <Button Content="حذف" Padding="8,2" Height="26" FontSize="11" Background="#A4161A" Foreground="White" BorderThickness="0"
+                                                                    Command="{Binding DataContext.DeleteRewardCommand, RelativeSource={RelativeSource AncestorType=UserControl}}" CommandParameter="{Binding}"/>
+                                                        </StackPanel>
+                                                    </DataTemplate>
+                                                </DataGridTemplateColumn.CellTemplate>
+                                            </DataGridTemplateColumn>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Transactions Ledger -->
+                            <Border Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                                <StackPanel>
+                                    <TextBlock Text="📜 سجل حركات وزيارات الزبون" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,8"/>
+                                    <DataGrid ItemsSource="{Binding SelectedCustomerTransactions}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" MaxHeight="220" HeadersVisibility="Column">
+                                        <DataGrid.Columns>
+                                            <DataGridTextColumn Header="التاريخ" Binding="{Binding CreatedAtDisplay}" Width="135"/>
+                                            <DataGridTextColumn Header="التغيير / المبلغ" Binding="{Binding DeltaSummary}" Width="190"/>
+                                            <DataGridTextColumn Header="التفاصيل" Binding="{Binding Notes}" Width="*"/>
+                                            <DataGridTextColumn Header="بواسطة" Binding="{Binding CreatedBy}" Width="100"/>
+                                        </DataGrid.Columns>
+                                    </DataGrid>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                    </ScrollViewer>
+                </Grid>
+            </TabItem>
+
+            <!-- TAB 2: PUSH NOTIFICATIONS, OFFERS & AUTOMATED REMINDERS -->
+            <TabItem Header="🔔 الإشعارات والعروض والتذكيرات" FontSize="14" FontWeight="Bold" Padding="16,8">
+                <Grid Margin="0,12,0,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="460"/>
+                        <ColumnDefinition Width="16"/>
+                        <ColumnDefinition Width="*"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: Compose Campaign & Automated Triggers -->
+                    <StackPanel Grid.Column="0">
+                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="16" Margin="0,0,0,12" BorderBrush="{StaticResource CoffeeWarmBrush}" BorderThickness="1.5">
+                            <StackPanel>
+                                <TextBlock Text="🚀 إرسال إشعار أو عرض فوري لهواتف الزبائن" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,10"/>
+
+                                <CheckBox IsChecked="{Binding SendToAllCustomers}" Content="إرسال حملة جماعية لجميع الزبائن المسجلين (Broadcast)" FontSize="12.5" FontWeight="Bold" Margin="0,0,0,6"/>
+                                <TextBlock Text="{Binding SelectedCustomerTargetLabel}" FontSize="11.5" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,0,10"/>
+
+                                <TextBlock Text="نوع الإشعار:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                <ComboBox ItemsSource="{Binding NotificationTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding NotifType}" Height="38" Margin="0,0,0,8"/>
+
+                                <TextBlock Text="عنوان الإشعار:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                <TextBox Text="{Binding NotifTitle}" Height="38" Margin="0,0,0,8"/>
+
+                                <TextBlock Text="نص العرض أو الرسالة:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                <TextBox Text="{Binding NotifBody}" Height="90" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="10" Margin="0,0,0,12"/>
+
+                                <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="44" Command="{Binding SendCampaignNotificationCommand}">
+                                    <TextBlock Text="🔔 إرسال الإشعار الآن (Web Push + داخل التطبيق)" FontSize="13" FontWeight="Bold" Foreground="White"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Automated Reminders Card -->
+                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="16" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                            <StackPanel>
+                                <TextBlock Text="🤖 التذكيرات التلقائية وهدايا أعياد الميلاد" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,10"/>
+                                <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="40" Margin="0,0,0,8" Command="{Binding RunBirthdayCheckNowCommand}">
+                                    <TextBlock Text="🎂 فحص وإرسال هدايا أعياد الميلاد اليوم" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                                </Button>
+                                <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="40" Command="{Binding SendInactivityRemindersNowCommand}">
+                                    <TextBlock Text="⏰ إرسال تذكير تلقائي للزبائن الغائبين" FontSize="12.5" FontWeight="Bold" Foreground="White"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- Right: Sent Notifications History -->
+                    <Border Grid.Column="2" Background="{StaticResource WhiteBrush}" CornerRadius="12" Padding="14" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="*"/>
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="📬 سجل الإشعارات والعروض المرسلة" FontSize="15" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,10"/>
+                            <DataGrid Grid.Row="1" ItemsSource="{Binding RecentNotifications}" AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False" HeadersVisibility="Column">
+                                <DataGrid.Columns>
+                                    <DataGridTextColumn Header="التاريخ" Binding="{Binding CreatedAtDisplay}" Width="135"/>
+                                    <DataGridTextColumn Header="النطاق" Binding="{Binding ScopeDisplay}" Width="120"/>
+                                    <DataGridTextColumn Header="العنوان" Binding="{Binding Title}" Width="200"/>
+                                    <DataGridTextColumn Header="الرسالة" Binding="{Binding Body}" Width="*"/>
+                                </DataGrid.Columns>
+                            </DataGrid>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </TabItem>
+
+            <!-- TAB 3: ADMIN FULL CONTROL OF LOYALTY CALCULATION RULES -->
+            <TabItem Header="⚙️ قواعد وطريقة الاحتساب (تحكم المدير)" FontSize="14" FontWeight="Bold" Padding="16,8">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Margin="0,12,0,0">
+                    <StackPanel MaxWidth="820" HorizontalAlignment="Center">
+                        <Border Background="{StaticResource WhiteBrush}" CornerRadius="14" Padding="20" Margin="0,0,0,14" BorderBrush="{StaticResource CoffeeWarmBrush}" BorderThickness="1.5">
+                            <StackPanel>
+                                <TextBlock Text="🎛️ طريقة احتساب النقاط والأختام والمكافآت التلقائية" FontSize="17" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,12"/>
+
+                                <TextBlock Text="اختر نظام الاحتساب المعتمد في المقهى:" FontSize="13" FontWeight="Bold" Margin="0,0,0,4"/>
+                                <ComboBox ItemsSource="{Binding LoyaltyModes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding SettingMode}" Height="42" Margin="0,0,0,14"/>
+
+                                <!-- Points Rules -->
+                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="⭐ معادلة النقاط حسب قيمة الفاتورة:" FontSize="13.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,8"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="كل (مبلغ ₪):" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingCurrencyUnit}" Height="38"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="يمنح (عدد نقاط):" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingPointsPerCurrency}" Height="38"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="4">
+                                                <TextBlock Text="الهدف لفتح مكافأة (نقطة):" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingPointsTarget}" Height="38"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Stamps Rules -->
+                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="☕ معادلة الأختام (الكاسات / الزيارات):" FontSize="13.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,8"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="الحد الأدنى للفاتورة لاحتساب ختم (₪):" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingStampMinOrder}" Height="38"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="عدد الأختام المطلوب لفتح مكافأة:" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingStampsTarget}" Height="38"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Automatic Reward Details -->
+                                <Border Background="#EDF7ED" CornerRadius="10" Padding="14" Margin="0,0,0,12" BorderBrush="#B7DFB9" BorderThickness="1">
+                                    <StackPanel>
+                                        <TextBlock Text="🎁 المكافأة التي تُفتح تلقائياً عند بلوغ الهدف:" FontSize="13.5" FontWeight="Bold" Foreground="#1E5631" Margin="0,0,0,8"/>
+                                        <TextBlock Text="عنوان المكافأة الظاهر للزبون:" FontSize="11.5" Margin="0,0,0,3"/>
+                                        <TextBox Text="{Binding SettingAutoRewardTitle}" Height="38" Margin="0,0,0,8"/>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.5*"/>
+                                                <ColumnDefinition Width="12"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="نوع المكافأة:" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding SettingAutoRewardType}" Height="38"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="القيمة (₪ أو %):" FontSize="11.5" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingAutoRewardValue}" Height="38"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Birthday & Inactivity Settings -->
+                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="14" Margin="0,0,0,14">
+                                    <StackPanel>
+                                        <CheckBox IsChecked="{Binding SettingBirthdayEnabled}" Content="🎂 تفعيل هدية عيد الميلاد التلقائية للزبائن المسجلين بتاريخ ميلادهم" FontSize="13" FontWeight="Bold" Margin="0,0,0,8"/>
+                                        <Grid Margin="0,0,0,10">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="1.4*"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="1.2*"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="0.7*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="عنوان هدية عيد الميلاد:" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingBirthdayRewardTitle}" Height="36"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="النوع:" FontSize="11" Margin="0,0,0,3"/>
+                                                <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding SettingBirthdayRewardType}" Height="36"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="4">
+                                                <TextBlock Text="القيمة:" FontSize="11" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingBirthdayRewardValue}" Height="36"/>
+                                            </StackPanel>
+                                        </Grid>
+
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="180"/>
+                                                <ColumnDefinition Width="10"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0">
+                                                <TextBlock Text="تذكير الغائبين بعد (يوم):" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingInactivityDays}" Height="38"/>
+                                            </StackPanel>
+                                            <StackPanel Grid.Column="2">
+                                                <TextBlock Text="رسالة التذكير التلقائية:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,3"/>
+                                                <TextBox Text="{Binding SettingInactivityMessage}" Height="38"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </StackPanel>
+                                </Border>
+
+                                <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource SuccessBrush}" Height="46"
+                                        Command="{Binding SaveLoyaltySettingsCommand}" IsEnabled="{Binding IsAdmin}">
+                                    <TextBlock Text="💾 حفظ طريقة الاحتساب والإعدادات وتطبيقها فوراً على السحابة" FontSize="14" FontWeight="Bold" Foreground="White"/>
+                                </Button>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+            </TabItem>
+        </TabControl>
+    </Grid>
+</UserControl>

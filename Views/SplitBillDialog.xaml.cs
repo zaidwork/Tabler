@@ -342,18 +342,10 @@ namespace DoubleShoter.Views
 
                 if (remainingItemsList.Count == 0 || remainingTotal <= 0.01)
                 {
-                    if (!_table.IsTakeaway && _table.Number > 0)
-                    {
-                        _ = DoubleShoter.Services.SupabaseSyncService.Instance.FreeTableInCloudAsync(_table.Id, _table.Number, _order.Id, "Paid");
-                    }
                     MessageBox.Show("تم سداد كامل الفاتورة بنجاح. تم تحرير الطاولة.", "اكتمل الدفع", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 else
                 {
-                    if (!_table.IsTakeaway && _table.Number > 0)
-                    {
-                        _ = DoubleShoter.Services.SupabaseSyncService.Instance.SyncOrderToCloudAsync(_table.Id, _table.Number, _cashierName, remainingItemsList, remainingTotal, remainingDiscount, _order.Notes);
-                    }
                     MessageBox.Show($"تم سداد جزء من الفاتورة بنجاح. المتبقي على الفاتورة: {remainingTotal:F2} ₪", "تم الدفع الجزئي", MessageBoxButton.OK, MessageBoxImage.Information);
                 }
 

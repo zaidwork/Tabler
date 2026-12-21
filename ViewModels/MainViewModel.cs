@@ -285,11 +285,10 @@ namespace DoubleShoter.ViewModels
                 await DoubleShoter.Services.SupabaseSyncService.Instance.SyncAllDomainsNowAsync();
             });
 
-            // Subscribe to live cloud sync status, unified domain updates & waiter notifications
+            // Subscribe to live cloud sync status & unified domain updates
             _isCloudConnected = DoubleShoter.Services.SupabaseSyncService.Instance.IsConnected;
-            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً (الأجهزة + الجارسون)" : "السحابة غير متصلة (العمل مستمر محلياً)";
+            _cloudConnectionTooltip = _isCloudConnected ? "السحابة متصلة لحظياً (الأجهزة + ROMA Club)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged += OnCloudConnectionChanged;
-            DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification += OnWaiterNotificationReceived;
             DoubleShoter.Services.SupabaseSyncService.Instance.CloudDomainsUpdated += OnCloudDomainsUpdated;
         }
 
@@ -298,7 +297,7 @@ namespace DoubleShoter.ViewModels
             Application.Current?.Dispatcher.BeginInvoke(() =>
             {
                 IsCloudConnected = connected;
-                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً (الأجهزة + الجارسون)" : "السحابة غير متصلة (العمل مستمر محلياً)";
+                CloudConnectionTooltip = connected ? "السحابة متصلة لحظياً (الأجهزة + ROMA Club)" : "السحابة غير متصلة (العمل مستمر محلياً)";
             });
         }
 
@@ -331,14 +330,6 @@ namespace DoubleShoter.ViewModels
             }
         }
 
-        private void OnWaiterNotificationReceived(string waiterName, int tableNumber, string message)
-        {
-            string body = string.IsNullOrWhiteSpace(message)
-                ? $"طلب جديد على طاولة {tableNumber} من {waiterName}"
-                : message;
-            ToastManager.ShowInfo(body, $"🔔 طاولة {tableNumber} - {waiterName}");
-        }
-
         public void Cleanup()
         {
             try
@@ -349,7 +340,6 @@ namespace DoubleShoter.ViewModels
                     _timer = null;
                 }
                 DoubleShoter.Services.SupabaseSyncService.Instance.ConnectionStatusChanged -= OnCloudConnectionChanged;
-                DoubleShoter.Services.SupabaseSyncService.Instance.OnWaiterOrderNotification -= OnWaiterNotificationReceived;
                 DoubleShoter.Services.SupabaseSyncService.Instance.CloudDomainsUpdated -= OnCloudDomainsUpdated;
                 if (CurrentViewModel is IDisposable disposable)
                 {
@@ -412,6 +402,34 @@ namespace DoubleShoter.ViewModels
         public void NavigateToPOS()
         {
             CurrentViewModel = new POSViewModel(this);
+        }
+
+        [RelayCommand]
+        public void NavigateToLoyalty()
+        {
+            CurrentViewModel = new LoyaltyViewModel(this);
+        }
+
+        public void NavigateToLoyaltyCustomer(long customerId)
+        {
+            CurrentViewModel = new LoyaltyViewModel(this, customerId);
+        }
+
+        public void HandleGlobalBarcodeScanned(string cardCode)
+        {
+            if (!IsLoggedIn || string.IsNullOrWhiteSpace(cardCode)) return;
+
+            Application.Current?.Dispatcher.BeginInvoke(async () =>
+            {
+                if (CurrentViewModel is not POSViewModel posVm)
+                {
+                    posVm = new POSViewModel(this);
+                    CurrentViewModel = posVm;
+                    await Task.Delay(250);
+                }
+
+                await posVm.OpenCustomerScanWithCodeAsync(cardCode);
+            });
         }
 
         [RelayCommand]

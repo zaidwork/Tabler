@@ -26,13 +26,13 @@ InstallerOutput/
 *.opendb
 *.dbmdl
 
-# Node.js & Web (Garson waiter app)
+# Node.js & Web (ROMA Club Loyalty PWA)
 node_modules/
-garson/node_modules/
+roma-club/node_modules/
 dist/
-garson/dist/
+roma-club/dist/
 .vite/
-garson/.vite/
+roma-club/.vite/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
@@ -41,9 +41,9 @@ yarn-error.log*
 .env
 .env.*
 !.env.example
-garson/.env
-garson/.env.local
-garson/.env.*.local
+roma-club/.env
+roma-club/.env.local
+roma-club/.env.*.local
 *.key
 *.pem
 *.pfx

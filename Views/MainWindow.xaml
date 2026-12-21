@@ -258,6 +258,18 @@
                             </Grid>
                         </Button>
 
+                        <!-- ROMA Club Loyalty & Customers Button -->
+                        <Button Style="{StaticResource SidebarButtonStyle}" Command="{Binding NavigateToLoyaltyCommand}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <materialDesign:PackIcon Grid.Column="0" Kind="CardAccountDetailsStar" Width="18" Height="18" Margin="0,0,10,0" Foreground="#F3D5B5" VerticalAlignment="Center"/>
+                                <TextBlock Grid.Column="1" Text="الزبائن والولاء" Foreground="White" FontSize="14" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </Button>
+
                         <!-- Expenses Button -->
                         <Button Style="{StaticResource SidebarButtonStyle}" Command="{Binding OpenExpensesDialogCommand}">
                             <Grid>

@@ -1,0 +1,104 @@
+const ARABIC_DIGIT_MAP = {
+  '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+  '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
+  '۰': '0', '۱': '1', '۲': '2', '۳': '3', '۴': '4',
+  '۵': '5', '۶': '6', '۷': '7', '۸': '8', '۹': '9',
+};
+
+export function normalizeDigits(raw = '') {
+  return String(raw).replace(/[٠-٩۰-۹]/g, (d) => ARABIC_DIGIT_MAP[d] ?? d);
+}
+
+export function normalizePhone(raw = '') {
+  let digits = normalizeDigits(raw).replace(/[^0-9]/g, '');
+  if (digits.startsWith('00970') || digits.startsWith('00972')) {
+    digits = '0' + digits.slice(5);
+  } else if (digits.startsWith('970') || digits.startsWith('972')) {
+    digits = '0' + digits.slice(3);
+  }
+  return digits;
+}
+
+export function validateRegistrationForm({ fullName, phone, password, confirmPassword, birthDate }) {
+  const cleanName = (fullName || '').trim();
+  const cleanPhone = normalizePhone(phone);
+
+  if (cleanName.length < 2) {
+    return { ok: false, error: 'يرجى إدخال الاسم الكامل (حرفين على الأقل).' };
+  }
+  if (cleanPhone.length < 8 || cleanPhone.length > 15) {
+    return { ok: false, error: 'يرجى إدخال رقم هاتف صحيح.' };
+  }
+  if (!password || password.length < 4) {
+    return { ok: false, error: 'كلمة المرور يجب أن تكون 4 أحرف أو أرقام على الأقل.' };
+  }
+  if (password !== confirmPassword) {
+    return { ok: false, error: 'كلمتا المرور غير متطابقتين! يرجى التأكد وإعادة الإدخال.' };
+  }
+  const cleanBirth = (birthDate || '').trim();
+  if (cleanBirth && !/^\d{4}-\d{2}-\d{2}$/.test(cleanBirth)) {
+    return { ok: false, error: 'صيغة تاريخ الميلاد غير صالحة.' };
+  }
+
+  return {
+    ok: true,
+    payload: {
+      fullName: cleanName,
+      phone: cleanPhone,
+      password,
+      birthDate: cleanBirth || null,
+    },
+  };
+}
+
+export function computeProgress(customer, settings) {
+  const mode = settings?.mode || 'Points';
+  const pointsTarget = Math.max(1, Number(settings?.points_target || 100));
+  const stampsTarget = Math.max(1, Number(settings?.stamps_target || 7));
+  const points = Math.max(0, Number(customer?.points || 0));
+  const stamps = Math.max(0, Number(customer?.stamps || 0));
+
+  return {
+    mode,
+    showPoints: mode === 'Points' || mode === 'Both',
+    showStamps: mode === 'Stamps' || mode === 'Both',
+    points,
+    pointsTarget,
+    pointsRemaining: Math.max(0, pointsTarget - points),
+    pointsPercent: Math.min(100, Math.round((points / pointsTarget) * 100)),
+    stamps,
+    stampsTarget,
+    stampsRemaining: Math.max(0, stampsTarget - stamps),
+    stampsPercent: Math.min(100, Math.round((stamps / stampsTarget) * 100)),
+  };
+}
+
+export function formatTierArabic(tier) {
+  switch (tier) {
+    case 'VIP': return { label: 'عضو VIP', badge: '👑 VIP', color: 'text-amber-300 border-amber-400/50 bg-amber-500/15' };
+    case 'Gold': return { label: 'عضو ذهبي', badge: '🥇 ذهبي', color: 'text-yellow-300 border-yellow-400/40 bg-yellow-500/15' };
+    case 'Silver': return { label: 'عضو فضي', badge: '🥈 فضي', color: 'text-slate-200 border-slate-300/40 bg-slate-400/15' };
+    default: return { label: 'عضو برونزي', badge: '🥉 برونزي', color: 'text-[#E6C49F] border-[#E6C49F]/40 bg-[#E6C49F]/15' };
+  }
+}
+
+export function formatRewardBadge(reward) {
+  const val = Number(reward?.reward_value || 0);
+  switch (reward?.reward_type) {
+    case 'FreeDrink': return val > 0 ? `☕ مشروب مجاني (حتى ${val} ₪)` : '☕ مشروب مجاني';
+    case 'PercentDiscount': return `🏷️ خصم ${val}%`;
+    case 'FixedDiscount': return `💰 خصم ${val} ₪`;
+    default: return val > 0 ? `🎁 هدية بقيمة ${val} ₪` : '🎁 هدية خاصة';
+  }
+}
+
+export function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    output[i] = raw.charCodeAt(i);
+  }
+  return output;
+}

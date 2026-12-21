@@ -1,159 +1,28 @@
 -- ==============================================================================
--- ☕ ROMA Cafe POS v3.0 - Hardened Supabase Cloud Realtime Database Schema
--- Idempotent migration script: safe to run on both fresh and existing databases!
--- Run in Supabase SQL Editor for project: vexzurqeefkesndgpvyz
+-- ☕ ROMA Cafe POS v4.0 - Unified Multi-PC Cloud Sync + ROMA Club Loyalty Schema
+-- Replaces legacy Garson waiter tables completely with Customer Loyalty Card,
+-- Code 128 Barcode Scan, Admin-Configurable Rewards, and Web Push Notifications.
+-- Idempotent migration script for project: vexzurqeefkesndgpvyz
 -- ==============================================================================
 
--- 1. Extensions (pgcrypto for server-side bcrypt/SHA-256 PIN verification)
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
 CREATE EXTENSION IF NOT EXISTS "pgcrypto" WITH SCHEMA extensions;
 
 -- ==============================================================================
--- 2. CORE TABLES & SCHEMA HARDENING
+-- 1. DECOMMISSION LEGACY GARSON SYSTEM COMPLETELY
 -- ==============================================================================
-
--- A. Tables State (حالة الطاولات اللحظية)
-CREATE TABLE IF NOT EXISTS public.omerta_tables (
-    id INT PRIMARY KEY,
-    number INT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'Available', -- 'Available', 'Occupied'
-    current_order_id BIGINT,
-    occupied_since TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
--- Upgrade existing current_order_id to BIGINT and add UNIQUE(number) + CHECK(status)
-ALTER TABLE public.omerta_tables ALTER COLUMN current_order_id TYPE BIGINT;
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conname = 'uq_omerta_tables_number' AND conrelid = 'public.omerta_tables'::regclass
-    ) THEN
-        ALTER TABLE public.omerta_tables ADD CONSTRAINT uq_omerta_tables_number UNIQUE (number);
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conname = 'chk_omerta_tables_status' AND conrelid = 'public.omerta_tables'::regclass
-    ) THEN
-        ALTER TABLE public.omerta_tables ADD CONSTRAINT chk_omerta_tables_status CHECK (status IN ('Available', 'Occupied'));
-    END IF;
-END $$;
-
--- B. Orders Table (طلبات الطاولات الحية)
-CREATE TABLE IF NOT EXISTS public.omerta_orders (
-    id BIGSERIAL PRIMARY KEY,
-    table_id INT NOT NULL,
-    table_number INT NOT NULL,
-    waiter_name TEXT DEFAULT 'كاشير',
-    items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-    total_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
-    discount NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
-    notes TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'Active', -- 'Active', 'Paid', 'Cancelled', 'Merged'
-    version INT NOT NULL DEFAULT 1,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-ALTER TABLE public.omerta_orders ADD COLUMN IF NOT EXISTS version INT NOT NULL DEFAULT 1;
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conname = 'chk_omerta_orders_amounts' AND conrelid = 'public.omerta_orders'::regclass
-    ) THEN
-        ALTER TABLE public.omerta_orders ADD CONSTRAINT chk_omerta_orders_amounts CHECK (total_amount >= 0 AND discount >= 0);
-    END IF;
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-        WHERE conname = 'chk_omerta_orders_status' AND conrelid = 'public.omerta_orders'::regclass
-    ) THEN
-        ALTER TABLE public.omerta_orders ADD CONSTRAINT chk_omerta_orders_status CHECK (status IN ('Active', 'Paid', 'Cancelled', 'Merged'));
-    END IF;
-END $$;
-
--- Deduplicate any legacy duplicate Active orders before creating unique partial index
-WITH ranked_active AS (
-    SELECT id, ROW_NUMBER() OVER (PARTITION BY table_number ORDER BY updated_at DESC, id DESC) AS rn
-    FROM public.omerta_orders
-    WHERE status = 'Active'
-)
-UPDATE public.omerta_orders
-SET status = 'Cancelled', updated_at = NOW()
-WHERE id IN (SELECT id FROM ranked_active WHERE rn > 1);
-
--- Clean up any leaked takeaway table_number <= 0 active rows
-UPDATE public.omerta_orders
-SET status = 'Paid', updated_at = NOW()
-WHERE status = 'Active' AND table_number <= 0;
-
--- C. Menu Cache Table (المنيو والأصناف المتزامنة مع الكاشير)
-CREATE TABLE IF NOT EXISTS public.omerta_menu (
-    id INT PRIMARY KEY DEFAULT 1,
-    categories_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-    products_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-    waiters_json JSONB NOT NULL DEFAULT '[]'::jsonb, -- Hashed PINs only (no plaintext PINs)
-    out_of_stock_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-ALTER TABLE public.omerta_menu ADD COLUMN IF NOT EXISTS waiters_json JSONB NOT NULL DEFAULT '[]'::jsonb;
-
--- D. Print Jobs Table (أوامر توجيه الطباعة للمطبخ والبار والكاشير)
-CREATE TABLE IF NOT EXISTS public.omerta_print_jobs (
-    id BIGSERIAL PRIMARY KEY,
-    target_printer TEXT NOT NULL DEFAULT 'all', -- 'kitchen', 'bar', 'cashier', 'all'
-    table_number INT NOT NULL,
-    waiter_name TEXT DEFAULT 'جارسون',
-    items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
-    notes TEXT DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'Pending', -- 'Pending', 'Printed', 'Failed'
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
--- E. Notifications Table (الإشعارات والتنبيهات الفورية للكاشير والجارسون)
-CREATE TABLE IF NOT EXISTS public.omerta_notifications (
-    id BIGSERIAL PRIMARY KEY,
-    type TEXT NOT NULL DEFAULT 'new_order',
-    table_number INT NOT NULL,
-    waiter_name TEXT DEFAULT 'جارسون',
-    message TEXT NOT NULL,
-    is_read BOOLEAN NOT NULL DEFAULT FALSE,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
--- F. Audit Logs Table (سجل حركات الجارسونات والرقابة الإدارية — Append-Only)
-CREATE TABLE IF NOT EXISTS public.omerta_audit_logs (
-    id BIGSERIAL PRIMARY KEY,
-    user_name TEXT NOT NULL,
-    action TEXT NOT NULL,
-    details TEXT,
-    table_number INT,
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
--- G. Server-Side PIN Rate-Limiting Table (locked behind SECURITY DEFINER RPC)
-CREATE TABLE IF NOT EXISTS public.omerta_pin_attempts (
-    client_key TEXT PRIMARY KEY,
-    failed_count INT NOT NULL DEFAULT 0,
-    locked_until TIMESTAMPTZ,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
+DROP FUNCTION IF EXISTS public.verify_waiter_pin(TEXT, TEXT);
+DROP FUNCTION IF EXISTS public.roma_bump_order_version() CASCADE;
+DROP TABLE IF EXISTS public.omerta_print_jobs CASCADE;
+DROP TABLE IF EXISTS public.omerta_notifications CASCADE;
+DROP TABLE IF EXISTS public.omerta_orders CASCADE;
+DROP TABLE IF EXISTS public.omerta_tables CASCADE;
+DROP TABLE IF EXISTS public.omerta_menu CASCADE;
+DROP TABLE IF EXISTS public.omerta_audit_logs CASCADE;
+DROP TABLE IF EXISTS public.omerta_pin_attempts CASCADE;
 
 -- ==============================================================================
--- 3. INDEXES & UNIQUENESS GUARANTEES
--- ==============================================================================
-CREATE INDEX IF NOT EXISTS idx_omerta_tables_number ON public.omerta_tables(number);
-CREATE INDEX IF NOT EXISTS idx_omerta_orders_table_status ON public.omerta_orders(table_number, status);
-CREATE INDEX IF NOT EXISTS idx_omerta_orders_status_updated ON public.omerta_orders(status, updated_at DESC);
-CREATE UNIQUE INDEX IF NOT EXISTS uq_omerta_orders_active_table ON public.omerta_orders(table_number) WHERE status = 'Active';
-CREATE INDEX IF NOT EXISTS idx_omerta_print_jobs_status_created ON public.omerta_print_jobs(status, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_omerta_notifications_unread_created ON public.omerta_notifications(is_read, created_at ASC);
-CREATE INDEX IF NOT EXISTS idx_omerta_audit_logs_created ON public.omerta_audit_logs(created_at DESC);
-
--- ==============================================================================
--- 4. AUTOMATIC UPDATED_AT & VERSION BUMP TRIGGER
+-- 2. COMMON TRIGGER FUNCTION
 -- ==============================================================================
 CREATE OR REPLACE FUNCTION public.roma_touch_updated_at()
 RETURNS TRIGGER
@@ -166,162 +35,8 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.roma_bump_order_version()
-RETURNS TRIGGER
-LANGUAGE plpgsql
-SET search_path = ''
-AS $$
-BEGIN
-    NEW.updated_at = NOW();
-    NEW.version = COALESCE(OLD.version, 1) + 1;
-    RETURN NEW;
-END;
-$$;
-
-DROP TRIGGER IF EXISTS trg_omerta_tables_updated_at ON public.omerta_tables;
-CREATE TRIGGER trg_omerta_tables_updated_at
-BEFORE UPDATE ON public.omerta_tables
-FOR EACH ROW EXECUTE FUNCTION public.roma_touch_updated_at();
-
-DROP TRIGGER IF EXISTS trg_omerta_orders_version ON public.omerta_orders;
-CREATE TRIGGER trg_omerta_orders_version
-BEFORE UPDATE ON public.omerta_orders
-FOR EACH ROW EXECUTE FUNCTION public.roma_bump_order_version();
-
 -- ==============================================================================
--- 5. SERVER-SIDE WAITER PIN VERIFICATION RPC (Rate-Limited, SECURITY DEFINER)
--- ==============================================================================
-CREATE OR REPLACE FUNCTION public.verify_waiter_pin(p_pin TEXT, p_client_key TEXT DEFAULT 'default')
-RETURNS JSONB
-LANGUAGE plpgsql
-SECURITY DEFINER
-SET search_path = ''
-AS $$
-DECLARE
-    v_norm_pin TEXT;
-    v_pin_hash TEXT;
-    v_attempt RECORD;
-    v_match JSONB;
-BEGIN
-    v_norm_pin := TRIM(COALESCE(p_pin, ''));
-    IF LENGTH(v_norm_pin) < 4 OR LENGTH(v_norm_pin) > 8 THEN
-        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_LENGTH');
-    END IF;
-
-    -- Rate limiting: lock for 60s after 5 consecutive failures
-    SELECT * INTO v_attempt FROM public.omerta_pin_attempts WHERE client_key = COALESCE(NULLIF(p_client_key, ''), 'default');
-    IF FOUND AND v_attempt.locked_until IS NOT NULL AND v_attempt.locked_until > NOW() THEN
-        RETURN jsonb_build_object('ok', false, 'error', 'LOCKED', 'retry_after', EXTRACT(EPOCH FROM (v_attempt.locked_until - NOW()))::INT);
-    END IF;
-
-    v_pin_hash := encode(extensions.digest(convert_to('roma_pin_v1:' || v_norm_pin, 'UTF8'), 'sha256'::text), 'hex');
-
-    SELECT elem INTO v_match
-    FROM public.omerta_menu m,
-         LATERAL jsonb_array_elements(m.waiters_json) AS elem
-    WHERE m.id = 1
-      AND (
-          (elem ? 'pinHash' AND LOWER(elem->>'pinHash') = LOWER(v_pin_hash))
-          OR (elem ? 'pin' AND elem->>'pin' = v_norm_pin)
-      )
-    LIMIT 1;
-
-    IF v_match IS NOT NULL THEN
-        DELETE FROM public.omerta_pin_attempts WHERE client_key = COALESCE(NULLIF(p_client_key, ''), 'default');
-        RETURN jsonb_build_object(
-            'ok', true,
-            'waiter', jsonb_build_object(
-                'id', (v_match->>'id')::INT,
-                'name', v_match->>'name',
-                'role', COALESCE(v_match->>'role', 'Waiter')
-            )
-        );
-    END IF;
-
-    INSERT INTO public.omerta_pin_attempts (client_key, failed_count, locked_until, updated_at)
-    VALUES (COALESCE(NULLIF(p_client_key, ''), 'default'), 1, NULL, NOW())
-    ON CONFLICT (client_key) DO UPDATE
-    SET failed_count = public.omerta_pin_attempts.failed_count + 1,
-        locked_until = CASE
-            WHEN public.omerta_pin_attempts.failed_count + 1 >= 5 THEN NOW() + INTERVAL '60 seconds'
-            ELSE NULL
-        END,
-        updated_at = NOW();
-
-    RETURN jsonb_build_object('ok', false, 'error', 'INVALID_PIN');
-END;
-$$;
-
-REVOKE ALL ON FUNCTION public.verify_waiter_pin(TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.verify_waiter_pin(TEXT, TEXT) TO anon, authenticated;
-
--- ==============================================================================
--- 6. LEAST-PRIVILEGE ROW LEVEL SECURITY (RLS) POLICIES
--- ==============================================================================
-ALTER TABLE public.omerta_tables ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_orders ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_menu ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_print_jobs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_notifications ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_audit_logs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.omerta_pin_attempts ENABLE ROW LEVEL SECURITY;
-
--- Drop legacy overly-broad policies
-DROP POLICY IF EXISTS "Public access on omerta_tables" ON public.omerta_tables;
-DROP POLICY IF EXISTS "Public access on omerta_orders" ON public.omerta_orders;
-DROP POLICY IF EXISTS "Public access on omerta_menu" ON public.omerta_menu;
-DROP POLICY IF EXISTS "Public access on omerta_print_jobs" ON public.omerta_print_jobs;
-DROP POLICY IF EXISTS "Public access on omerta_notifications" ON public.omerta_notifications;
-DROP POLICY IF EXISTS "Public access on omerta_audit_logs" ON public.omerta_audit_logs;
-
--- Tables: read, upsert, update (no accidental mass DELETE from anon)
-DROP POLICY IF EXISTS "roma_tables_select" ON public.omerta_tables;
-CREATE POLICY "roma_tables_select" ON public.omerta_tables FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "roma_tables_insert" ON public.omerta_tables;
-CREATE POLICY "roma_tables_insert" ON public.omerta_tables FOR INSERT TO anon, authenticated WITH CHECK (number > 0);
-DROP POLICY IF EXISTS "roma_tables_update" ON public.omerta_tables;
-CREATE POLICY "roma_tables_update" ON public.omerta_tables FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (number > 0);
-
--- Orders: read, insert, update (no hard DELETE — orders transition to Paid/Cancelled/Merged)
-DROP POLICY IF EXISTS "roma_orders_select" ON public.omerta_orders;
-CREATE POLICY "roma_orders_select" ON public.omerta_orders FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "roma_orders_insert" ON public.omerta_orders;
-CREATE POLICY "roma_orders_insert" ON public.omerta_orders FOR INSERT TO anon, authenticated WITH CHECK (table_number > 0 AND total_amount >= 0 AND discount >= 0);
-DROP POLICY IF EXISTS "roma_orders_update" ON public.omerta_orders;
-CREATE POLICY "roma_orders_update" ON public.omerta_orders FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (total_amount >= 0 AND discount >= 0);
-
--- Menu: read and update row 1 only (no DELETE)
-DROP POLICY IF EXISTS "roma_menu_select" ON public.omerta_menu;
-CREATE POLICY "roma_menu_select" ON public.omerta_menu FOR SELECT TO anon, authenticated USING (id = 1);
-DROP POLICY IF EXISTS "roma_menu_update" ON public.omerta_menu;
-CREATE POLICY "roma_menu_update" ON public.omerta_menu FOR UPDATE TO anon, authenticated USING (id = 1) WITH CHECK (id = 1);
-
--- Print Jobs: read, insert, update status (no DELETE)
-DROP POLICY IF EXISTS "roma_print_jobs_select" ON public.omerta_print_jobs;
-CREATE POLICY "roma_print_jobs_select" ON public.omerta_print_jobs FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "roma_print_jobs_insert" ON public.omerta_print_jobs;
-CREATE POLICY "roma_print_jobs_insert" ON public.omerta_print_jobs FOR INSERT TO anon, authenticated WITH CHECK (table_number >= 0);
-DROP POLICY IF EXISTS "roma_print_jobs_update" ON public.omerta_print_jobs;
-CREATE POLICY "roma_print_jobs_update" ON public.omerta_print_jobs FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (status IN ('Pending', 'Printed', 'Failed'));
-
--- Notifications: read, insert, update is_read (no DELETE)
-DROP POLICY IF EXISTS "roma_notifications_select" ON public.omerta_notifications;
-CREATE POLICY "roma_notifications_select" ON public.omerta_notifications FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "roma_notifications_insert" ON public.omerta_notifications;
-CREATE POLICY "roma_notifications_insert" ON public.omerta_notifications FOR INSERT TO anon, authenticated WITH CHECK (true);
-DROP POLICY IF EXISTS "roma_notifications_update" ON public.omerta_notifications;
-CREATE POLICY "roma_notifications_update" ON public.omerta_notifications FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (true);
-
--- Audit Logs: APPEND-ONLY (SELECT + INSERT only; tamper-resistant!)
-DROP POLICY IF EXISTS "roma_audit_logs_select" ON public.omerta_audit_logs;
-CREATE POLICY "roma_audit_logs_select" ON public.omerta_audit_logs FOR SELECT TO anon, authenticated USING (true);
-DROP POLICY IF EXISTS "roma_audit_logs_insert" ON public.omerta_audit_logs;
-CREATE POLICY "roma_audit_logs_insert" ON public.omerta_audit_logs FOR INSERT TO anon, authenticated WITH CHECK (true);
-
--- omerta_pin_attempts: NO anon/authenticated policies (accessible exclusively inside SECURITY DEFINER RPC)
-
--- ==============================================================================
--- 6B. UNIFIED MULTI-PC POS CLOUD SYNC DOMAINS (Strictly excludes users & PINs!)
+-- 3. UNIFIED MULTI-PC POS CLOUD SYNC DOMAINS (Strictly excludes POS users/PINs!)
 -- ==============================================================================
 CREATE TABLE IF NOT EXISTS public.roma_sync_domains (
     domain TEXT PRIMARY KEY,
@@ -337,7 +52,6 @@ CREATE TABLE IF NOT EXISTS public.roma_sync_domains (
 
 CREATE INDEX IF NOT EXISTS idx_roma_sync_domains_updated_at ON public.roma_sync_domains(updated_at DESC);
 
--- Atomic optimistic-concurrency RPC: prevents silent multi-PC overwrites and enforces domain allowlist
 CREATE OR REPLACE FUNCTION public.push_pos_domain(
     p_domain TEXT,
     p_expected_rev BIGINT,
@@ -402,34 +116,8 @@ REVOKE ALL ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) FROM PU
 GRANT EXECUTE ON FUNCTION public.push_pos_domain(TEXT, BIGINT, TEXT, JSONB) TO anon, authenticated;
 
 ALTER TABLE public.roma_sync_domains ENABLE ROW LEVEL SECURITY;
-
--- Read-only SELECT for POS clients; all mutations must pass through push_pos_domain RPC
 DROP POLICY IF EXISTS "roma_sync_domains_select" ON public.roma_sync_domains;
 CREATE POLICY "roma_sync_domains_select" ON public.roma_sync_domains FOR SELECT TO anon, authenticated USING (true);
-
--- ==============================================================================
--- 7. REALTIME PUBLICATION
--- ==============================================================================
-DO $$
-BEGIN
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_tables; EXCEPTION WHEN duplicate_object THEN NULL; END;
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_orders; EXCEPTION WHEN duplicate_object THEN NULL; END;
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_menu; EXCEPTION WHEN duplicate_object THEN NULL; END;
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_print_jobs; EXCEPTION WHEN duplicate_object THEN NULL; END;
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.omerta_notifications; EXCEPTION WHEN duplicate_object THEN NULL; END;
-    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_sync_domains; EXCEPTION WHEN duplicate_object THEN NULL; END;
-END $$;
-
--- ==============================================================================
--- 8. INITIAL SEED (Idempotent)
--- ==============================================================================
-INSERT INTO public.omerta_menu (id, categories_json, products_json, out_of_stock_ids)
-VALUES (1, '[]'::jsonb, '[]'::jsonb, '[]'::jsonb)
-ON CONFLICT (id) DO NOTHING;
-
-INSERT INTO public.omerta_tables (id, number, status)
-SELECT g, g, 'Available' FROM generate_series(1, 31) AS g
-ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.roma_sync_domains (domain, revision, payload, updated_by_device)
 VALUES
@@ -443,5 +131,899 @@ VALUES
     ('audit_logs', 0, '{}'::jsonb, '')
 ON CONFLICT (domain) DO NOTHING;
 
--- Reload PostgREST schema cache immediately so new tables & RPCs are live right away
+-- ==============================================================================
+-- 4. ROMA CLUB LOYALTY SYSTEM TABLES (Admin-Configurable Rules + Customer Cards)
+-- ==============================================================================
+
+-- 4A. Admin-Controlled Loyalty Rules Singleton
+CREATE TABLE IF NOT EXISTS public.roma_loyalty_settings (
+    id INT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    mode TEXT NOT NULL DEFAULT 'Points' CHECK (mode IN ('Points', 'Stamps', 'Both')),
+    currency_unit NUMERIC(10, 2) NOT NULL DEFAULT 1.00 CHECK (currency_unit > 0),
+    points_per_currency NUMERIC(10, 4) NOT NULL DEFAULT 1.0000 CHECK (points_per_currency >= 0),
+    points_target INT NOT NULL DEFAULT 100 CHECK (points_target > 0),
+    stamp_min_order NUMERIC(10, 2) NOT NULL DEFAULT 10.00 CHECK (stamp_min_order >= 0),
+    stamps_target INT NOT NULL DEFAULT 7 CHECK (stamps_target > 0),
+    auto_reward_type TEXT NOT NULL DEFAULT 'FreeDrink' CHECK (auto_reward_type IN ('FreeDrink', 'PercentDiscount', 'FixedDiscount', 'CustomGift')),
+    auto_reward_value NUMERIC(10, 2) NOT NULL DEFAULT 15.00 CHECK (auto_reward_value >= 0),
+    auto_reward_title TEXT NOT NULL DEFAULT 'كاسة مجانية من ROMA Cafe ☕',
+    birthday_reward_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    birthday_reward_type TEXT NOT NULL DEFAULT 'FreeDrink' CHECK (birthday_reward_type IN ('FreeDrink', 'PercentDiscount', 'FixedDiscount', 'CustomGift')),
+    birthday_reward_value NUMERIC(10, 2) NOT NULL DEFAULT 20.00 CHECK (birthday_reward_value >= 0),
+    birthday_reward_title TEXT NOT NULL DEFAULT '🎂 هدية عيد ميلادك من ROMA Cafe!',
+    inactivity_reminder_days INT NOT NULL DEFAULT 14 CHECK (inactivity_reminder_days >= 1),
+    inactivity_reminder_message TEXT NOT NULL DEFAULT 'اشتقنالك في ROMA Cafe ☕ تفضل زورنا واستمتع بأطيب المشروبات والأجواء!',
+    vapid_public_key TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4B. Customer Profiles (No passwords stored here — strictly separated into roma_customer_auth!)
+CREATE TABLE IF NOT EXISTS public.roma_customers (
+    id BIGSERIAL PRIMARY KEY,
+    card_code TEXT NOT NULL UNIQUE,
+    full_name TEXT NOT NULL,
+    phone TEXT NOT NULL UNIQUE,
+    birth_date DATE NULL,
+    points INT NOT NULL DEFAULT 0 CHECK (points >= 0),
+    stamps INT NOT NULL DEFAULT 0 CHECK (stamps >= 0),
+    total_visits INT NOT NULL DEFAULT 0 CHECK (total_visits >= 0),
+    total_spent NUMERIC(12, 2) NOT NULL DEFAULT 0.00 CHECK (total_spent >= 0),
+    tier TEXT NOT NULL DEFAULT 'Bronze' CHECK (tier IN ('Bronze', 'Silver', 'Gold', 'VIP')),
+    last_visit_at TIMESTAMPTZ NULL,
+    last_birthday_gift_year INT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4C. Locked Customer Auth Secrets (ZERO anon RLS policies — accessible ONLY via SECURITY DEFINER RPC!)
+CREATE TABLE IF NOT EXISTS public.roma_customer_auth (
+    customer_id BIGINT PRIMARY KEY REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    password_hash TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4D. Locked Customer Sessions (ZERO anon RLS policies — token stored as SHA-256 hash!)
+CREATE TABLE IF NOT EXISTS public.roma_customer_sessions (
+    token_hash TEXT PRIMARY KEY,
+    customer_id BIGINT NOT NULL REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4E. Locked Customer Login Rate Limiting (ZERO anon RLS policies!)
+CREATE TABLE IF NOT EXISTS public.roma_customer_login_attempts (
+    client_key TEXT PRIMARY KEY,
+    failed_count INT NOT NULL DEFAULT 0,
+    locked_until TIMESTAMPTZ NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4F. Customer Rewards & Manual/Auto Gifts
+CREATE TABLE IF NOT EXISTS public.roma_customer_rewards (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    reward_type TEXT NOT NULL DEFAULT 'FreeDrink' CHECK (reward_type IN ('FreeDrink', 'PercentDiscount', 'FixedDiscount', 'CustomGift')),
+    reward_value NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (reward_value >= 0),
+    source TEXT NOT NULL DEFAULT 'Manual' CHECK (source IN ('AutoPoints', 'AutoStamps', 'Birthday', 'Manual', 'Campaign')),
+    notes TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'Available' CHECK (status IN ('Available', 'Redeemed', 'Expired', 'Revoked')),
+    expires_at TIMESTAMPTZ NULL,
+    redeemed_at TIMESTAMPTZ NULL,
+    redeemed_order_id BIGINT NULL,
+    created_by TEXT NOT NULL DEFAULT 'System',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4G. Loyalty Activity / Order History Ledger
+CREATE TABLE IF NOT EXISTS public.roma_loyalty_transactions (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    tx_type TEXT NOT NULL CHECK (tx_type IN ('OrderEarn', 'ManualAdjust', 'RewardEarned', 'RewardRedeemed', 'BirthdayGift')),
+    points_delta INT NOT NULL DEFAULT 0,
+    stamps_delta INT NOT NULL DEFAULT 0,
+    order_total NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
+    order_id BIGINT NULL,
+    table_number INT NULL,
+    notes TEXT NOT NULL DEFAULT '',
+    created_by TEXT NOT NULL DEFAULT 'System',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4H. Customer Notifications & Offers Inbox (customer_id NULL = broadcast to all members)
+CREATE TABLE IF NOT EXISTS public.roma_loyalty_notifications (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NULL REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    notif_type TEXT NOT NULL DEFAULT 'Offer' CHECK (notif_type IN ('Offer', 'Reward', 'Points', 'Reminder', 'Birthday', 'General')),
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- 4I. Locked Web Push Subscriptions (ZERO anon RLS policies — written via RPC, read by Edge Function!)
+CREATE TABLE IF NOT EXISTS public.roma_push_subscriptions (
+    id BIGSERIAL PRIMARY KEY,
+    customer_id BIGINT NOT NULL REFERENCES public.roma_customers(id) ON DELETE CASCADE,
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    user_agent TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Indexes for fast lookup, barcode scan, CRM search, and batch push delivery
+CREATE INDEX IF NOT EXISTS idx_roma_customers_card_code ON public.roma_customers(card_code);
+CREATE INDEX IF NOT EXISTS idx_roma_customers_phone ON public.roma_customers(phone);
+CREATE INDEX IF NOT EXISTS idx_roma_customers_last_visit ON public.roma_customers(last_visit_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roma_customer_sessions_customer ON public.roma_customer_sessions(customer_id);
+CREATE INDEX IF NOT EXISTS idx_roma_customer_rewards_lookup ON public.roma_customer_rewards(customer_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roma_loyalty_tx_customer ON public.roma_loyalty_transactions(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roma_loyalty_notif_customer ON public.roma_loyalty_notifications(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roma_push_sub_customer ON public.roma_push_subscriptions(customer_id);
+
+DROP TRIGGER IF EXISTS trg_roma_loyalty_settings_updated_at ON public.roma_loyalty_settings;
+CREATE TRIGGER trg_roma_loyalty_settings_updated_at
+BEFORE UPDATE ON public.roma_loyalty_settings
+FOR EACH ROW EXECUTE FUNCTION public.roma_touch_updated_at();
+
+DROP TRIGGER IF EXISTS trg_roma_customers_updated_at ON public.roma_customers;
+CREATE TRIGGER trg_roma_customers_updated_at
+BEFORE UPDATE ON public.roma_customers
+FOR EACH ROW EXECUTE FUNCTION public.roma_touch_updated_at();
+
+DROP TRIGGER IF EXISTS trg_roma_push_subscriptions_updated_at ON public.roma_push_subscriptions;
+CREATE TRIGGER trg_roma_push_subscriptions_updated_at
+BEFORE UPDATE ON public.roma_push_subscriptions
+FOR EACH ROW EXECUTE FUNCTION public.roma_touch_updated_at();
+
+-- ==============================================================================
+-- 5. HELPER & SECURITY DEFINER RPCS FOR ROMA CLUB
+-- ==============================================================================
+
+CREATE OR REPLACE FUNCTION public.roma_normalize_phone(p_raw TEXT)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+DECLARE
+    v TEXT;
+BEGIN
+    v := COALESCE(p_raw, '');
+    -- Convert Arabic-Indic and Eastern Arabic digits to ASCII 0-9
+    v := translate(v, '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789');
+    v := regexp_replace(v, '[^0-9]', '', 'g');
+    IF LEFT(v, 5) = '00970' OR LEFT(v, 5) = '00972' THEN
+        v := '0' || SUBSTRING(v FROM 6);
+    ELSIF LEFT(v, 3) = '970' OR LEFT(v, 3) = '972' THEN
+        v := '0' || SUBSTRING(v FROM 4);
+    END IF;
+    RETURN v;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.roma_compute_tier(p_visits INT, p_spent NUMERIC)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+SET search_path = ''
+AS $$
+BEGIN
+    IF p_spent >= 1500 OR p_visits >= 40 THEN
+        RETURN 'VIP';
+    ELSIF p_spent >= 600 OR p_visits >= 20 THEN
+        RETURN 'Gold';
+    ELSIF p_spent >= 200 OR p_visits >= 8 THEN
+        RETURN 'Silver';
+    END IF;
+    RETURN 'Bronze';
+END;
+$$;
+
+-- 5A. Register New Customer (Name + Phone + Password + Optional BirthDate)
+CREATE OR REPLACE FUNCTION public.register_roma_customer(
+    p_full_name TEXT,
+    p_phone TEXT,
+    p_password TEXT,
+    p_birth_date DATE DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_name TEXT;
+    v_phone TEXT;
+    v_code TEXT;
+    v_customer_id BIGINT;
+    v_raw_token TEXT;
+    v_token_hash TEXT;
+    v_attempt INT := 0;
+    v_customer JSONB;
+BEGIN
+    v_name := TRIM(COALESCE(p_full_name, ''));
+    v_phone := public.roma_normalize_phone(p_phone);
+
+    IF LENGTH(v_name) < 2 OR LENGTH(v_name) > 80 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_NAME', 'message', 'يرجى إدخال اسم صحيح (حرفان على الأقل).');
+    END IF;
+
+    IF LENGTH(v_phone) < 8 OR LENGTH(v_phone) > 15 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_PHONE', 'message', 'يرجى إدخال رقم هاتف صحيح.');
+    END IF;
+
+    IF p_password IS NULL OR LENGTH(p_password) < 4 OR LENGTH(p_password) > 72 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_PASSWORD', 'message', 'كلمة المرور يجب أن تكون 4 أحرف/أرقام على الأقل.');
+    END IF;
+
+    IF EXISTS (SELECT 1 FROM public.roma_customers WHERE phone = v_phone) THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'PHONE_EXISTS', 'message', 'رقم الهاتف مسجل مسبقاً! يمكنك تسجيل الدخول مباشرة.');
+    END IF;
+
+    -- Generate unique short 6-digit Code 128 barcode (RM-XXXXXX)
+    LOOP
+        v_attempt := v_attempt + 1;
+        v_code := 'RM-' || LPAD((FLOOR(random() * 900000) + 100000)::INT::TEXT, 6, '0');
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM public.roma_customers WHERE card_code = v_code);
+        IF v_attempt > 30 THEN
+            v_code := 'RM-' || LPAD((FLOOR(random() * 90000000) + 10000000)::INT::TEXT, 8, '0');
+            EXIT;
+        END IF;
+    END LOOP;
+
+    INSERT INTO public.roma_customers (card_code, full_name, phone, birth_date)
+    VALUES (v_code, v_name, v_phone, p_birth_date)
+    RETURNING id INTO v_customer_id;
+
+    INSERT INTO public.roma_customer_auth (customer_id, password_hash)
+    VALUES (v_customer_id, extensions.crypt(p_password, extensions.gen_salt('bf', 10)));
+
+    v_raw_token := encode(extensions.gen_random_bytes(32), 'hex');
+    v_token_hash := encode(extensions.digest(convert_to(v_raw_token, 'UTF8'), 'sha256'::text), 'hex');
+
+    INSERT INTO public.roma_customer_sessions (token_hash, customer_id, expires_at)
+    VALUES (v_token_hash, v_customer_id, NOW() + INTERVAL '90 days');
+
+    INSERT INTO public.roma_loyalty_notifications (customer_id, title, body, notif_type)
+    VALUES (
+        v_customer_id,
+        'أهلاً بك في ROMA Club ☕✨',
+        'تم تفعيل كرتك الرقمي بنجاح! أبرز الباركود للكاشير في كل زيارة لتجمع نقاطك وهداياك.',
+        'General'
+    );
+
+    SELECT to_jsonb(c) INTO v_customer FROM public.roma_customers c WHERE c.id = v_customer_id;
+    RETURN jsonb_build_object('ok', true, 'token', v_raw_token, 'customer', v_customer);
+END;
+$$;
+
+-- 5B. Login Customer (Rate-Limited + bcrypt)
+CREATE OR REPLACE FUNCTION public.login_roma_customer(
+    p_phone TEXT,
+    p_password TEXT,
+    p_client_key TEXT DEFAULT 'default'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_phone TEXT;
+    v_key TEXT;
+    v_attempt RECORD;
+    v_customer_id BIGINT;
+    v_hash TEXT;
+    v_raw_token TEXT;
+    v_token_hash TEXT;
+    v_customer JSONB;
+BEGIN
+    v_phone := public.roma_normalize_phone(p_phone);
+    v_key := LEFT(COALESCE(NULLIF(TRIM(p_client_key), ''), v_phone, 'default'), 80);
+
+    SELECT * INTO v_attempt FROM public.roma_customer_login_attempts WHERE client_key = v_key;
+    IF FOUND AND v_attempt.locked_until IS NOT NULL AND v_attempt.locked_until > NOW() THEN
+        RETURN jsonb_build_object(
+            'ok', false,
+            'error', 'LOCKED',
+            'retry_after', EXTRACT(EPOCH FROM (v_attempt.locked_until - NOW()))::INT,
+            'message', 'تم تقييد المحاولات مؤقتاً لحماية حسابك. حاول مجدداً بعد دقيقة.'
+        );
+    END IF;
+
+    SELECT c.id, a.password_hash INTO v_customer_id, v_hash
+    FROM public.roma_customers c
+    JOIN public.roma_customer_auth a ON a.customer_id = c.id
+    WHERE c.phone = v_phone AND c.is_active = TRUE
+    LIMIT 1;
+
+    IF v_customer_id IS NOT NULL AND p_password IS NOT NULL AND v_hash = extensions.crypt(p_password, v_hash) THEN
+        DELETE FROM public.roma_customer_login_attempts WHERE client_key = v_key;
+
+        v_raw_token := encode(extensions.gen_random_bytes(32), 'hex');
+        v_token_hash := encode(extensions.digest(convert_to(v_raw_token, 'UTF8'), 'sha256'::text), 'hex');
+
+        INSERT INTO public.roma_customer_sessions (token_hash, customer_id, expires_at)
+        VALUES (v_token_hash, v_customer_id, NOW() + INTERVAL '90 days');
+
+        SELECT to_jsonb(c) INTO v_customer FROM public.roma_customers c WHERE c.id = v_customer_id;
+        RETURN jsonb_build_object('ok', true, 'token', v_raw_token, 'customer', v_customer);
+    END IF;
+
+    INSERT INTO public.roma_customer_login_attempts (client_key, failed_count, locked_until, updated_at)
+    VALUES (v_key, 1, NULL, NOW())
+    ON CONFLICT (client_key) DO UPDATE
+    SET failed_count = public.roma_customer_login_attempts.failed_count + 1,
+        locked_until = CASE
+            WHEN public.roma_customer_login_attempts.failed_count + 1 >= 5 THEN NOW() + INTERVAL '60 seconds'
+            ELSE NULL
+        END,
+        updated_at = NOW();
+
+    RETURN jsonb_build_object('ok', false, 'error', 'INVALID_CREDENTIALS', 'message', 'رقم الهاتف أو كلمة المرور غير صحيحة.');
+END;
+$$;
+
+-- 5C. Authenticated Customer Portal Snapshot
+CREATE OR REPLACE FUNCTION public.get_roma_customer_portal(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_token_hash TEXT;
+    v_customer_id BIGINT;
+    v_customer JSONB;
+    v_settings JSONB;
+    v_rewards JSONB;
+    v_txs JSONB;
+    v_notifs JSONB;
+    v_has_push BOOLEAN;
+BEGIN
+    IF p_token IS NULL OR LENGTH(TRIM(p_token)) < 16 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    v_token_hash := encode(extensions.digest(convert_to(TRIM(p_token), 'UTF8'), 'sha256'::text), 'hex');
+
+    SELECT s.customer_id INTO v_customer_id
+    FROM public.roma_customer_sessions s
+    JOIN public.roma_customers c ON c.id = s.customer_id
+    WHERE s.token_hash = v_token_hash
+      AND s.expires_at > NOW()
+      AND c.is_active = TRUE
+    LIMIT 1;
+
+    IF v_customer_id IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    SELECT to_jsonb(c) INTO v_customer FROM public.roma_customers c WHERE c.id = v_customer_id;
+    SELECT to_jsonb(st) INTO v_settings FROM public.roma_loyalty_settings st WHERE st.id = 1;
+
+    SELECT COALESCE(jsonb_agg(to_jsonb(r) ORDER BY CASE WHEN r.status = 'Available' THEN 0 ELSE 1 END, r.created_at DESC), '[]'::jsonb)
+    INTO v_rewards
+    FROM (
+        SELECT * FROM public.roma_customer_rewards
+        WHERE customer_id = v_customer_id
+        ORDER BY created_at DESC
+        LIMIT 30
+    ) r;
+
+    SELECT COALESCE(jsonb_agg(to_jsonb(t) ORDER BY t.created_at DESC), '[]'::jsonb)
+    INTO v_txs
+    FROM (
+        SELECT * FROM public.roma_loyalty_transactions
+        WHERE customer_id = v_customer_id
+        ORDER BY created_at DESC
+        LIMIT 25
+    ) t;
+
+    SELECT COALESCE(jsonb_agg(to_jsonb(n) ORDER BY n.created_at DESC), '[]'::jsonb)
+    INTO v_notifs
+    FROM (
+        SELECT * FROM public.roma_loyalty_notifications
+        WHERE customer_id = v_customer_id OR customer_id IS NULL
+        ORDER BY created_at DESC
+        LIMIT 30
+    ) n;
+
+    SELECT EXISTS (SELECT 1 FROM public.roma_push_subscriptions WHERE customer_id = v_customer_id) INTO v_has_push;
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'customer', v_customer,
+        'settings', v_settings,
+        'rewards', v_rewards,
+        'transactions', v_txs,
+        'notifications', v_notifs,
+        'has_push_subscription', v_has_push
+    );
+END;
+$$;
+
+-- 5D. Logout Customer
+CREATE OR REPLACE FUNCTION public.logout_roma_customer(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_token_hash TEXT;
+BEGIN
+    IF p_token IS NOT NULL AND LENGTH(TRIM(p_token)) >= 16 THEN
+        v_token_hash := encode(extensions.digest(convert_to(TRIM(p_token), 'UTF8'), 'sha256'::text), 'hex');
+        DELETE FROM public.roma_customer_sessions WHERE token_hash = v_token_hash;
+    END IF;
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+-- 5E. Save Customer Web Push Subscription (Session-Authenticated)
+CREATE OR REPLACE FUNCTION public.save_roma_push_subscription(
+    p_token TEXT,
+    p_endpoint TEXT,
+    p_p256dh TEXT,
+    p_auth TEXT,
+    p_user_agent TEXT DEFAULT ''
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_token_hash TEXT;
+    v_customer_id BIGINT;
+BEGIN
+    IF p_token IS NULL OR LENGTH(TRIM(p_token)) < 16 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    IF p_endpoint IS NULL OR p_endpoint NOT LIKE 'https://%' OR COALESCE(p_p256dh, '') = '' OR COALESCE(p_auth, '') = '' THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_SUBSCRIPTION');
+    END IF;
+
+    v_token_hash := encode(extensions.digest(convert_to(TRIM(p_token), 'UTF8'), 'sha256'::text), 'hex');
+
+    SELECT customer_id INTO v_customer_id
+    FROM public.roma_customer_sessions
+    WHERE token_hash = v_token_hash AND expires_at > NOW()
+    LIMIT 1;
+
+    IF v_customer_id IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    INSERT INTO public.roma_push_subscriptions (customer_id, endpoint, p256dh, auth, user_agent, updated_at)
+    VALUES (v_customer_id, TRIM(p_endpoint), TRIM(p_p256dh), TRIM(p_auth), LEFT(COALESCE(p_user_agent, ''), 200), NOW())
+    ON CONFLICT (endpoint) DO UPDATE
+    SET customer_id = excluded.customer_id,
+        p256dh = excluded.p256dh,
+        auth = excluded.auth,
+        user_agent = excluded.user_agent,
+        updated_at = NOW();
+
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+-- 5F. Mark Customer Notifications Read
+CREATE OR REPLACE FUNCTION public.mark_roma_notifications_read(p_token TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_token_hash TEXT;
+    v_customer_id BIGINT;
+BEGIN
+    IF p_token IS NULL OR LENGTH(TRIM(p_token)) < 16 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    v_token_hash := encode(extensions.digest(convert_to(TRIM(p_token), 'UTF8'), 'sha256'::text), 'hex');
+    SELECT customer_id INTO v_customer_id
+    FROM public.roma_customer_sessions
+    WHERE token_hash = v_token_hash AND expires_at > NOW()
+    LIMIT 1;
+
+    IF v_customer_id IS NULL THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
+    END IF;
+
+    UPDATE public.roma_loyalty_notifications
+    SET is_read = TRUE
+    WHERE customer_id = v_customer_id AND is_read = FALSE;
+
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+-- 5G. Admin Password Reset for Customer (from POS CRM)
+CREATE OR REPLACE FUNCTION public.reset_roma_customer_password(
+    p_customer_id BIGINT,
+    p_new_password TEXT
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+    IF p_customer_id IS NULL OR p_new_password IS NULL OR LENGTH(p_new_password) < 4 OR LENGTH(p_new_password) > 72 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'INVALID_ARGUMENTS');
+    END IF;
+
+    IF NOT EXISTS (SELECT 1 FROM public.roma_customers WHERE id = p_customer_id) THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND');
+    END IF;
+
+    INSERT INTO public.roma_customer_auth (customer_id, password_hash, updated_at)
+    VALUES (p_customer_id, extensions.crypt(p_new_password, extensions.gen_salt('bf', 10)), NOW())
+    ON CONFLICT (customer_id) DO UPDATE
+    SET password_hash = excluded.password_hash,
+        updated_at = NOW();
+
+    DELETE FROM public.roma_customer_sessions WHERE customer_id = p_customer_id;
+
+    RETURN jsonb_build_object('ok', true);
+END;
+$$;
+
+-- 5H. Atomic Order Award & Reward Redemption RPC (called by POS on payment!)
+CREATE OR REPLACE FUNCTION public.award_loyalty_for_order(
+    p_customer_id BIGINT,
+    p_order_total NUMERIC,
+    p_order_id BIGINT DEFAULT NULL,
+    p_table_number INT DEFAULT 0,
+    p_cashier_name TEXT DEFAULT 'كاشير',
+    p_redeemed_reward_id BIGINT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_settings RECORD;
+    v_cust RECORD;
+    v_points_earned INT := 0;
+    v_stamps_earned INT := 0;
+    v_new_points INT;
+    v_new_stamps INT;
+    v_new_visits INT;
+    v_new_spent NUMERIC(12, 2);
+    v_new_tier TEXT;
+    v_unlocked_count INT := 0;
+    v_redeemed_title TEXT := NULL;
+    v_notif_title TEXT;
+    v_notif_body TEXT;
+BEGIN
+    SELECT * INTO v_settings FROM public.roma_loyalty_settings WHERE id = 1;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'MISSING_SETTINGS');
+    END IF;
+
+    SELECT * INTO v_cust FROM public.roma_customers WHERE id = p_customer_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'CUSTOMER_NOT_FOUND');
+    END IF;
+
+    -- 1. Redeem selected reward atomically if supplied
+    IF p_redeemed_reward_id IS NOT NULL THEN
+        UPDATE public.roma_customer_rewards
+        SET status = 'Redeemed',
+            redeemed_at = NOW(),
+            redeemed_order_id = p_order_id
+        WHERE id = p_redeemed_reward_id
+          AND customer_id = p_customer_id
+          AND status = 'Available'
+        RETURNING title INTO v_redeemed_title;
+
+        IF v_redeemed_title IS NOT NULL THEN
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, order_total, order_id, table_number, notes, created_by)
+            VALUES (p_customer_id, 'RewardRedeemed', COALESCE(p_order_total, 0), p_order_id, p_table_number, 'استخدام مكافأة: ' || v_redeemed_title, COALESCE(p_cashier_name, 'كاشير'));
+        END IF;
+    END IF;
+
+    -- 2. Calculate earned points and/or stamps from Admin-configured settings
+    IF COALESCE(p_order_total, 0) > 0 THEN
+        IF v_settings.mode IN ('Points', 'Both') AND v_settings.currency_unit > 0 THEN
+            v_points_earned := GREATEST(0, FLOOR((p_order_total / v_settings.currency_unit) * v_settings.points_per_currency)::INT);
+        END IF;
+
+        IF v_settings.mode IN ('Stamps', 'Both') AND p_order_total >= v_settings.stamp_min_order THEN
+            v_stamps_earned := 1;
+        END IF;
+    END IF;
+
+    v_new_points := v_cust.points + v_points_earned;
+    v_new_stamps := v_cust.stamps + v_stamps_earned;
+    v_new_visits := v_cust.total_visits + 1;
+    v_new_spent := ROUND(v_cust.total_spent + GREATEST(0, COALESCE(p_order_total, 0)), 2);
+
+    -- 3. Auto-unlock rewards whenever points_target or stamps_target is reached
+    IF v_settings.mode IN ('Points', 'Both') AND v_settings.points_target > 0 THEN
+        WHILE v_new_points >= v_settings.points_target LOOP
+            v_new_points := v_new_points - v_settings.points_target;
+            v_unlocked_count := v_unlocked_count + 1;
+            INSERT INTO public.roma_customer_rewards (customer_id, title, reward_type, reward_value, source, notes, created_by)
+            VALUES (p_customer_id, v_settings.auto_reward_title, v_settings.auto_reward_type, v_settings.auto_reward_value, 'AutoPoints', 'مكافأة تلقائية لاكتمال النقاط', 'System');
+
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, order_id, table_number, notes, created_by)
+            VALUES (p_customer_id, 'RewardEarned', -v_settings.points_target, p_order_id, p_table_number, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
+        END LOOP;
+    END IF;
+
+    IF v_settings.mode IN ('Stamps', 'Both') AND v_settings.stamps_target > 0 THEN
+        WHILE v_new_stamps >= v_settings.stamps_target LOOP
+            v_new_stamps := v_new_stamps - v_settings.stamps_target;
+            v_unlocked_count := v_unlocked_count + 1;
+            INSERT INTO public.roma_customer_rewards (customer_id, title, reward_type, reward_value, source, notes, created_by)
+            VALUES (p_customer_id, v_settings.auto_reward_title, v_settings.auto_reward_type, v_settings.auto_reward_value, 'AutoStamps', 'مكافأة تلقائية لاكتمال الأختام', 'System');
+
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, stamps_delta, order_id, table_number, notes, created_by)
+            VALUES (p_customer_id, 'RewardEarned', -v_settings.stamps_target, p_order_id, p_table_number, 'فتح مكافأة تلقائية: ' || v_settings.auto_reward_title, 'System');
+        END LOOP;
+    END IF;
+
+    v_new_tier := public.roma_compute_tier(v_new_visits, v_new_spent);
+
+    UPDATE public.roma_customers
+    SET points = v_new_points,
+        stamps = v_new_stamps,
+        total_visits = v_new_visits,
+        total_spent = v_new_spent,
+        tier = v_new_tier,
+        last_visit_at = NOW(),
+        updated_at = NOW()
+    WHERE id = p_customer_id;
+
+    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, order_total, order_id, table_number, notes, created_by)
+    VALUES (
+        p_customer_id,
+        'OrderEarn',
+        v_points_earned,
+        v_stamps_earned,
+        GREATEST(0, COALESCE(p_order_total, 0)),
+        p_order_id,
+        p_table_number,
+        CASE WHEN p_table_number > 0 THEN 'فاتورة طاولة #' || p_table_number::TEXT ELSE 'فاتورة طلب سفري' END,
+        COALESCE(p_cashier_name, 'كاشير')
+    );
+
+    -- 4. Build notification message & persist in customer's inbox
+    IF v_unlocked_count > 0 THEN
+        v_notif_title := '🎉 مبروك يا ' || v_cust.full_name || '! فتحت هدية جديدة';
+        v_notif_body := 'حصلت على: ' || v_settings.auto_reward_title || ' في ROMA Cafe! يمكنك استخدامها في زيارتك القادمة.';
+    ELSE
+        v_notif_title := 'شكراً لزيارتك ROMA Cafe ☕';
+        v_notif_body := 'تم تحديث كرتك: ' ||
+            CASE WHEN v_points_earned > 0 THEN '+' || v_points_earned::TEXT || ' نقطة (رصيدك ' || v_new_points::TEXT || ') ' ELSE '' END ||
+            CASE WHEN v_stamps_earned > 0 THEN '+' || v_stamps_earned::TEXT || ' ختم (أختامك ' || v_new_stamps::TEXT || '/' || v_settings.stamps_target::TEXT || ')' ELSE '' END;
+        IF TRIM(v_notif_body) = 'تم تحديث كرتك:' THEN
+            v_notif_body := 'سعدنا بزيارتك اليوم! رصيدك الحالي: ' || v_new_points::TEXT || ' نقطة.';
+        END IF;
+    END IF;
+
+    INSERT INTO public.roma_loyalty_notifications (customer_id, title, body, notif_type)
+    VALUES (p_customer_id, v_notif_title, TRIM(v_notif_body), CASE WHEN v_unlocked_count > 0 THEN 'Reward' ELSE 'Points' END);
+
+    RETURN jsonb_build_object(
+        'ok', true,
+        'points_earned', v_points_earned,
+        'stamps_earned', v_stamps_earned,
+        'new_points', v_new_points,
+        'new_stamps', v_new_stamps,
+        'tier', v_new_tier,
+        'unlocked_count', v_unlocked_count,
+        'unlocked_title', CASE WHEN v_unlocked_count > 0 THEN v_settings.auto_reward_title ELSE NULL END,
+        'redeemed_title', v_redeemed_title,
+        'notification_title', v_notif_title,
+        'notification_body', TRIM(v_notif_body)
+    );
+END;
+$$;
+
+-- 5I. Manual Balance Adjustment RPC (from POS CRM)
+CREATE OR REPLACE FUNCTION public.adjust_roma_customer_balance(
+    p_customer_id BIGINT,
+    p_points_delta INT,
+    p_stamps_delta INT,
+    p_notes TEXT DEFAULT 'تعديل يدوي من الإدارة',
+    p_admin_name TEXT DEFAULT 'مدير النظام'
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_cust RECORD;
+    v_new_points INT;
+    v_new_stamps INT;
+BEGIN
+    SELECT * INTO v_cust FROM public.roma_customers WHERE id = p_customer_id FOR UPDATE;
+    IF NOT FOUND THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'NOT_FOUND');
+    END IF;
+
+    v_new_points := GREATEST(0, v_cust.points + COALESCE(p_points_delta, 0));
+    v_new_stamps := GREATEST(0, v_cust.stamps + COALESCE(p_stamps_delta, 0));
+
+    UPDATE public.roma_customers
+    SET points = v_new_points,
+        stamps = v_new_stamps,
+        updated_at = NOW()
+    WHERE id = p_customer_id;
+
+    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, notes, created_by)
+    VALUES (p_customer_id, 'ManualAdjust', COALESCE(p_points_delta, 0), COALESCE(p_stamps_delta, 0), COALESCE(NULLIF(TRIM(p_notes), ''), 'تعديل يدوي من الإدارة'), COALESCE(p_admin_name, 'مدير النظام'));
+
+    RETURN jsonb_build_object('ok', true, 'points', v_new_points, 'stamps', v_new_stamps);
+END;
+$$;
+
+-- 5J. Issue Birthday Rewards Today (Idempotent once per customer per year!)
+CREATE OR REPLACE FUNCTION public.issue_birthday_rewards_today()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+    v_settings RECORD;
+    v_cust RECORD;
+    v_year INT := EXTRACT(YEAR FROM CURRENT_DATE)::INT;
+    v_results JSONB := '[]'::jsonb;
+    v_title TEXT;
+    v_body TEXT;
+BEGIN
+    SELECT * INTO v_settings FROM public.roma_loyalty_settings WHERE id = 1;
+    IF NOT FOUND OR NOT v_settings.birthday_reward_enabled THEN
+        RETURN jsonb_build_object('ok', true, 'issued', '[]'::jsonb);
+    END IF;
+
+    FOR v_cust IN
+        SELECT * FROM public.roma_customers
+        WHERE is_active = TRUE
+          AND birth_date IS NOT NULL
+          AND EXTRACT(MONTH FROM birth_date) = EXTRACT(MONTH FROM CURRENT_DATE)
+          AND EXTRACT(DAY FROM birth_date) = EXTRACT(DAY FROM CURRENT_DATE)
+          AND (last_birthday_gift_year IS NULL OR last_birthday_gift_year < v_year)
+        FOR UPDATE
+    LOOP
+        v_title := '🎂 كل عام وأنت بخير يا ' || v_cust.full_name || '!';
+        v_body := 'بمناسبة عيد ميلادك، أضفنا لك هدية خاصة على كرتك: ' || v_settings.birthday_reward_title || ' — نتشرف بزيارتك في ROMA Cafe!';
+
+        INSERT INTO public.roma_customer_rewards (customer_id, title, reward_type, reward_value, source, notes, expires_at, created_by)
+        VALUES (v_cust.id, v_settings.birthday_reward_title, v_settings.birthday_reward_type, v_settings.birthday_reward_value, 'Birthday', 'هدية عيد ميلاد تلقائية ' || v_year::TEXT, NOW() + INTERVAL '14 days', 'System');
+
+        INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, notes, created_by)
+        VALUES (v_cust.id, 'BirthdayGift', 'هدية عيد ميلاد ' || v_year::TEXT || ': ' || v_settings.birthday_reward_title, 'System');
+
+        INSERT INTO public.roma_loyalty_notifications (customer_id, title, body, notif_type)
+        VALUES (v_cust.id, v_title, v_body, 'Birthday');
+
+        UPDATE public.roma_customers
+        SET last_birthday_gift_year = v_year, updated_at = NOW()
+        WHERE id = v_cust.id;
+
+        v_results := v_results || jsonb_build_object(
+            'customer_id', v_cust.id,
+            'full_name', v_cust.full_name,
+            'title', v_title,
+            'body', v_body
+        );
+    END LOOP;
+
+    RETURN jsonb_build_object('ok', true, 'issued', v_results);
+END;
+$$;
+
+-- Grant execute strictly to anon & authenticated
+REVOKE ALL ON FUNCTION public.register_roma_customer(TEXT, TEXT, TEXT, DATE) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_roma_customer(TEXT, TEXT, TEXT, DATE) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.login_roma_customer(TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.login_roma_customer(TEXT, TEXT, TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.get_roma_customer_portal(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.get_roma_customer_portal(TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.logout_roma_customer(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.logout_roma_customer(TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.save_roma_push_subscription(TEXT, TEXT, TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.save_roma_push_subscription(TEXT, TEXT, TEXT, TEXT, TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.mark_roma_notifications_read(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.mark_roma_notifications_read(TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) TO anon, authenticated;
+
+REVOKE ALL ON FUNCTION public.issue_birthday_rewards_today() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.issue_birthday_rewards_today() TO anon, authenticated;
+
+-- ==============================================================================
+-- 6. LEAST-PRIVILEGE ROW LEVEL SECURITY (RLS)
+-- ==============================================================================
+ALTER TABLE public.roma_loyalty_settings ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_customers ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_customer_auth ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_customer_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_customer_login_attempts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_customer_rewards ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_loyalty_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_loyalty_notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.roma_push_subscriptions ENABLE ROW LEVEL SECURITY;
+
+-- Locked tables (ZERO anon policies):
+--   roma_customer_auth, roma_customer_sessions, roma_customer_login_attempts, roma_push_subscriptions
+
+-- Settings: readable and updatable row 1 only
+DROP POLICY IF EXISTS "roma_loyalty_settings_select" ON public.roma_loyalty_settings;
+CREATE POLICY "roma_loyalty_settings_select" ON public.roma_loyalty_settings FOR SELECT TO anon, authenticated USING (id = 1);
+DROP POLICY IF EXISTS "roma_loyalty_settings_update" ON public.roma_loyalty_settings;
+CREATE POLICY "roma_loyalty_settings_update" ON public.roma_loyalty_settings FOR UPDATE TO anon, authenticated USING (id = 1) WITH CHECK (id = 1);
+
+-- Customers: POS CRM read & profile update (no direct hard DELETE; password_hash is in locked roma_customer_auth!)
+DROP POLICY IF EXISTS "roma_customers_select" ON public.roma_customers;
+CREATE POLICY "roma_customers_select" ON public.roma_customers FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "roma_customers_update" ON public.roma_customers;
+CREATE POLICY "roma_customers_update" ON public.roma_customers FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (points >= 0 AND stamps >= 0);
+
+-- Rewards: POS CRM full management for manual gifts & status updates
+DROP POLICY IF EXISTS "roma_customer_rewards_select" ON public.roma_customer_rewards;
+CREATE POLICY "roma_customer_rewards_select" ON public.roma_customer_rewards FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "roma_customer_rewards_insert" ON public.roma_customer_rewards;
+CREATE POLICY "roma_customer_rewards_insert" ON public.roma_customer_rewards FOR INSERT TO anon, authenticated WITH CHECK (reward_value >= 0);
+DROP POLICY IF EXISTS "roma_customer_rewards_update" ON public.roma_customer_rewards;
+CREATE POLICY "roma_customer_rewards_update" ON public.roma_customer_rewards FOR UPDATE TO anon, authenticated USING (true) WITH CHECK (reward_value >= 0);
+DROP POLICY IF EXISTS "roma_customer_rewards_delete" ON public.roma_customer_rewards;
+CREATE POLICY "roma_customer_rewards_delete" ON public.roma_customer_rewards FOR DELETE TO anon, authenticated USING (true);
+
+-- Transactions: Append-Only ledger (SELECT + INSERT only)
+DROP POLICY IF EXISTS "roma_loyalty_tx_select" ON public.roma_loyalty_transactions;
+CREATE POLICY "roma_loyalty_tx_select" ON public.roma_loyalty_transactions FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "roma_loyalty_tx_insert" ON public.roma_loyalty_transactions;
+CREATE POLICY "roma_loyalty_tx_insert" ON public.roma_loyalty_transactions FOR INSERT TO anon, authenticated WITH CHECK (true);
+
+-- Notifications: POS CRM read & send (no hard delete)
+DROP POLICY IF EXISTS "roma_loyalty_notif_select" ON public.roma_loyalty_notifications;
+CREATE POLICY "roma_loyalty_notif_select" ON public.roma_loyalty_notifications FOR SELECT TO anon, authenticated USING (true);
+DROP POLICY IF EXISTS "roma_loyalty_notif_insert" ON public.roma_loyalty_notifications;
+CREATE POLICY "roma_loyalty_notif_insert" ON public.roma_loyalty_notifications FOR INSERT TO anon, authenticated WITH CHECK (true);
+
+-- ==============================================================================
+-- 7. REALTIME PUBLICATION & INITIAL SEED
+-- ==============================================================================
+DO $$
+BEGIN
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_sync_domains; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_customers; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_customer_rewards; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_loyalty_notifications; EXCEPTION WHEN duplicate_object THEN NULL; END;
+    BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.roma_loyalty_settings; EXCEPTION WHEN duplicate_object THEN NULL; END;
+END $$;
+
+INSERT INTO public.roma_loyalty_settings (id)
+VALUES (1)
+ON CONFLICT (id) DO NOTHING;
+
 NOTIFY pgrst, 'reload schema';

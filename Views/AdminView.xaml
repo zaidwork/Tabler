@@ -1193,12 +1193,12 @@
                                         <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal" Margin="0,0,0,3">
                                                 <materialDesign:PackIcon Kind="CloudSync" Width="18" Height="18" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,5,0" VerticalAlignment="Center"/>
-                                                <TextBlock Text="تطبيق الجارسون (السحابة)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
+                                                <TextBlock Text="المزامنة السحابية الموحدة (ROMA Cloud)" FontSize="14" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" VerticalAlignment="Center"/>
                                             </StackPanel>
-                                            <TextBlock Text="مزامنة الأصناف والأسعار فوراً مع هواتف الجارسونات" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
+                                            <TextBlock Text="مزامنة البيانات والمنيو مع السحابة وكافة أجهزة الكاشير لحظياً" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}"/>
                                         </StackPanel>
                                         <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeDeepBrush}" Height="38" Padding="14,0"
-                                                Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="إرسال قائمة الأصناف والأسعار الحالية إلى تطبيق الجارسون">
+                                                Command="{Binding SyncMenuToCloudNowCommand}" ToolTip="مزامنة كافة البيانات مع السحابة الآن">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <materialDesign:PackIcon Kind="CloudUpload" Width="16" Height="16" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
                                                 <TextBlock Text="مزامنة الآن" FontSize="12" Foreground="White" FontWeight="Bold" VerticalAlignment="Center"/>

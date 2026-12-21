@@ -298,6 +298,9 @@
             <DataTemplate DataType="{x:Type vm:ReportsViewModel}">
                 <v:ReportsView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:LoyaltyViewModel}">
+                <v:LoyaltyView />
+            </DataTemplate>
 
             <!-- Global Touch Panning and Smooth Scrolling Styles -->
             <Style TargetType="ScrollViewer">
