@@ -176,6 +176,7 @@ CREATE TABLE IF NOT EXISTS public.roma_customers (
     auto_discount_type TEXT NOT NULL DEFAULT 'None' CHECK (auto_discount_type IN ('None', 'Percent', 'Fixed')),
     auto_discount_value NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (auto_discount_value >= 0),
     last_visit_at TIMESTAMPTZ NULL,
+    last_notif_read_at TIMESTAMPTZ NULL,
     last_birthday_gift_year INT NULL,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -268,6 +269,8 @@ ALTER TABLE public.roma_customers
     ADD COLUMN IF NOT EXISTS auto_discount_type TEXT NOT NULL DEFAULT 'None' CHECK (auto_discount_type IN ('None', 'Percent', 'Fixed'));
 ALTER TABLE public.roma_customers
     ADD COLUMN IF NOT EXISTS auto_discount_value NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (auto_discount_value >= 0);
+ALTER TABLE public.roma_customers
+    ADD COLUMN IF NOT EXISTS last_notif_read_at TIMESTAMPTZ NULL;
 
 ALTER TABLE public.roma_loyalty_transactions
     ADD COLUMN IF NOT EXISTS items_json JSONB NOT NULL DEFAULT '[]'::jsonb;
@@ -281,9 +284,11 @@ CREATE INDEX IF NOT EXISTS idx_roma_customers_card_code ON public.roma_customers
 CREATE INDEX IF NOT EXISTS idx_roma_customers_phone ON public.roma_customers(phone);
 CREATE INDEX IF NOT EXISTS idx_roma_customers_last_visit ON public.roma_customers(last_visit_at DESC);
 CREATE INDEX IF NOT EXISTS idx_roma_customer_sessions_customer ON public.roma_customer_sessions(customer_id);
+CREATE INDEX IF NOT EXISTS idx_roma_customer_sessions_expires ON public.roma_customer_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_roma_customer_rewards_lookup ON public.roma_customer_rewards(customer_id, status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_roma_loyalty_tx_customer ON public.roma_loyalty_transactions(customer_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_roma_loyalty_notif_customer ON public.roma_loyalty_notifications(customer_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_roma_loyalty_notif_broadcast ON public.roma_loyalty_notifications(created_at DESC) WHERE customer_id IS NULL;
 CREATE INDEX IF NOT EXISTS idx_roma_push_sub_customer ON public.roma_push_subscriptions(customer_id);
 
 DROP TRIGGER IF EXISTS trg_roma_loyalty_settings_updated_at ON public.roma_loyalty_settings;
@@ -465,6 +470,7 @@ BEGIN
 
     IF v_customer_id IS NOT NULL AND p_password IS NOT NULL AND v_hash = extensions.crypt(p_password, v_hash) THEN
         DELETE FROM public.roma_customer_login_attempts WHERE client_key = v_key;
+        DELETE FROM public.roma_customer_sessions WHERE expires_at < NOW();
 
         v_raw_token := encode(extensions.gen_random_bytes(32), 'hex');
         v_token_hash := encode(extensions.digest(convert_to(v_raw_token, 'UTF8'), 'sha256'::text), 'hex');
@@ -500,6 +506,7 @@ AS $$
 DECLARE
     v_token_hash TEXT;
     v_customer_id BIGINT;
+    v_customer_created_at TIMESTAMPTZ;
     v_customer JSONB;
     v_settings JSONB;
     v_rewards JSONB;
@@ -513,7 +520,7 @@ BEGIN
 
     v_token_hash := encode(extensions.digest(convert_to(TRIM(p_token), 'UTF8'), 'sha256'::text), 'hex');
 
-    SELECT s.customer_id INTO v_customer_id
+    SELECT s.customer_id, c.created_at INTO v_customer_id, v_customer_created_at
     FROM public.roma_customer_sessions s
     JOIN public.roma_customers c ON c.id = s.customer_id
     WHERE s.token_hash = v_token_hash
@@ -546,11 +553,13 @@ BEGIN
         LIMIT 25
     ) t;
 
+    -- Only show personal notifications + broadcasts sent ON OR AFTER the customer registered!
     SELECT COALESCE(jsonb_agg(to_jsonb(n) ORDER BY n.created_at DESC), '[]'::jsonb)
     INTO v_notifs
     FROM (
         SELECT * FROM public.roma_loyalty_notifications
-        WHERE customer_id = v_customer_id OR customer_id IS NULL
+        WHERE customer_id = v_customer_id
+           OR (customer_id IS NULL AND created_at >= v_customer_created_at)
         ORDER BY created_at DESC
         LIMIT 30
     ) n;
@@ -665,7 +674,11 @@ BEGIN
     SET is_read = TRUE
     WHERE customer_id = v_customer_id AND is_read = FALSE;
 
-    RETURN jsonb_build_object('ok', true);
+    UPDATE public.roma_customers
+    SET last_notif_read_at = NOW()
+    WHERE id = v_customer_id;
+
+    RETURN jsonb_build_object('ok', true, 'read_at', NOW());
 END;
 $$;
 

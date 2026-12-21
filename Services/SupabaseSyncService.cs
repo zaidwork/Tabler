@@ -73,8 +73,26 @@ namespace DoubleShoter.Services
             }
         }
 
+        /// <summary>
+        /// Computes the idle cloud sync polling interval so multi-PC sync stays responsive (15s pull,
+        /// while local mutations still push immediately in 450ms) and comfortably fits inside Supabase's
+        /// 500,000 monthly free Edge Function quota even across 2 PCs running 16h/day, with smooth
+        /// exponential backoff up to 60s when offline.
+        /// </summary>
+        public static int ComputeNextIdleSyncDelayMs(int consecutiveFailures)
+        {
+            const int BaseIdleDelayMs = 15_000;
+            const int MaxBackoffDelayMs = 60_000;
+
+            if (consecutiveFailures <= 0) return BaseIdleDelayMs;
+            int shift = Math.Min(consecutiveFailures, 3);
+            int delay = BaseIdleDelayMs << shift;
+            return Math.Min(delay, MaxBackoffDelayMs);
+        }
+
         private async Task BackgroundSyncLoop(CancellationToken ct)
         {
+            int consecutiveFailures = 0;
             try
             {
                 await Task.Delay(800, ct).ConfigureAwait(false);
@@ -83,6 +101,7 @@ namespace DoubleShoter.Services
                 if (IsConfigured())
                 {
                     IsConnected = await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
+                    consecutiveFailures = IsConnected ? 0 : 1;
 
                     _ = Task.Run(async () =>
                     {
@@ -102,10 +121,12 @@ namespace DoubleShoter.Services
                         if (IsConfigured())
                         {
                             IsConnected = await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
+                            consecutiveFailures = IsConnected ? 0 : Math.Min(consecutiveFailures + 1, 10);
                         }
                         else
                         {
                             IsConnected = false;
+                            consecutiveFailures = Math.Min(consecutiveFailures + 1, 10);
                         }
                     }
                     catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -115,10 +136,11 @@ namespace DoubleShoter.Services
                     catch (Exception ex)
                     {
                         IsConnected = false;
+                        consecutiveFailures = Math.Min(consecutiveFailures + 1, 10);
                         System.Diagnostics.Debug.WriteLine($"BackgroundSyncLoop cycle error: {ex.Message}");
                     }
 
-                    await Task.Delay(3000, ct).ConfigureAwait(false);
+                    await Task.Delay(ComputeNextIdleSyncDelayMs(consecutiveFailures), ct).ConfigureAwait(false);
                 }
             }
             catch (OperationCanceledException)

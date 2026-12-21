@@ -75,7 +75,7 @@ Deno.serve(async (req: Request) => {
     const payload: PushRequestBody = await req.json();
     const title = (payload.title ?? "ROMA Cafe").trim().slice(0, 120);
     const body = (payload.body ?? "").trim().slice(0, 500);
-    const url = (payload.url ?? "/").trim();
+    const url = (payload.url ?? "https://romaclub.netlify.app/").trim();
     const tag = (payload.tag ?? "roma-club").trim().slice(0, 48);
 
     if (!body) {

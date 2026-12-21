@@ -1,3 +1,5 @@
+export const ROMA_CLUB_URL = 'https://romaclub.netlify.app';
+
 const ARABIC_DIGIT_MAP = {
   '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
   '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9',
@@ -89,6 +91,80 @@ export function formatRewardBadge(reward) {
     case 'PercentDiscount': return `🏷️ خصم ${val}%`;
     case 'FixedDiscount': return `💰 خصم ${val} ₪`;
     default: return val > 0 ? `🎁 هدية بقيمة ${val} ₪` : '🎁 هدية خاصة';
+  }
+}
+
+/**
+ * Defense-in-depth filter matching Supabase's server-side rule:
+ * Personal notifications always appear; broadcast offers (customer_id == null)
+ * ONLY appear if they were sent ON OR AFTER the customer's registration timestamp.
+ */
+export function filterNotificationsSinceJoin(notifications, customerCreatedAt) {
+  const list = Array.isArray(notifications) ? notifications : [];
+  const joinedMs = customerCreatedAt ? Date.parse(customerCreatedAt) : NaN;
+
+  return list.filter((n) => {
+    if (!n) return false;
+    if (n.customer_id !== null && n.customer_id !== undefined) return true;
+    if (!Number.isFinite(joinedMs)) return true;
+    const notifMs = n.created_at ? Date.parse(n.created_at) : NaN;
+    if (!Number.isFinite(notifMs)) return true;
+    return notifMs >= joinedMs;
+  });
+}
+
+/**
+ * Counts unread notifications across BOTH personal alerts and post-join broadcast offers.
+ */
+export function countUnreadNotifications(notifications, lastNotifReadAt) {
+  const list = Array.isArray(notifications) ? notifications : [];
+  const readCutoffMs = lastNotifReadAt ? Date.parse(lastNotifReadAt) : NaN;
+
+  return list.filter((n) => {
+    if (!n) return false;
+    const notifMs = n.created_at ? Date.parse(n.created_at) : NaN;
+    if (n.customer_id !== null && n.customer_id !== undefined) {
+      if (n.is_read) return false;
+      if (Number.isFinite(readCutoffMs) && Number.isFinite(notifMs) && notifMs <= readCutoffMs) {
+        return false;
+      }
+      return true;
+    }
+    // Broadcast notification: unread until customer opens the Offers tab after its timestamp
+    if (!Number.isFinite(readCutoffMs)) return true;
+    return Number.isFinite(notifMs) ? notifMs > readCutoffMs : false;
+  }).length;
+}
+
+export function formatRelativeTimeAr(isoString, nowMs = Date.now()) {
+  if (!isoString) return '';
+  const ts = Date.parse(isoString);
+  if (!Number.isFinite(ts)) return '';
+
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'الآن';
+
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin === 1) return 'قبل دقيقة';
+  if (diffMin === 2) return 'قبل دقيقتين';
+  if (diffMin <= 10) return `قبل ${diffMin} دقائق`;
+  if (diffMin < 60) return `قبل ${diffMin} دقيقة`;
+
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr === 1) return 'قبل ساعة';
+  if (diffHr === 2) return 'قبل ساعتين';
+  if (diffHr <= 10) return `قبل ${diffHr} ساعات`;
+  if (diffHr < 24) return `قبل ${diffHr} ساعة`;
+
+  const diffDays = Math.floor(diffHr / 24);
+  if (diffDays === 1) return 'أمس';
+  if (diffDays === 2) return 'قبل يومين';
+  if (diffDays <= 7) return `قبل ${diffDays} أيام`;
+
+  try {
+    return new Date(ts).toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' });
+  } catch {
+    return new Date(ts).toISOString().slice(0, 10);
   }
 }
 

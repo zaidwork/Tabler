@@ -1366,5 +1366,23 @@ namespace DoubleShoter.Tests
 
             DoubleShoter.Services.LoyaltyService.Instance.ClearCache();
         }
+
+        [Fact]
+        public void CloudSync_UsesFreeTierSafeIdleInterval_WithExponentialOfflineBackoff()
+        {
+            // Healthy idle poll must be >= 15s (keeps 2 PCs well inside Supabase 500k free monthly Edge Function quota,
+            // while local mutations still push immediately in 450ms via OnLocalDomainMutated!)
+            int healthyDelay = DoubleShoter.Services.SupabaseSyncService.ComputeNextIdleSyncDelayMs(0);
+            Assert.InRange(healthyDelay, 15_000, 30_000);
+
+            // Offline/failure backoff scales smoothly up to 60s without hammering the network
+            int fail1 = DoubleShoter.Services.SupabaseSyncService.ComputeNextIdleSyncDelayMs(1);
+            int fail2 = DoubleShoter.Services.SupabaseSyncService.ComputeNextIdleSyncDelayMs(2);
+            int fail10 = DoubleShoter.Services.SupabaseSyncService.ComputeNextIdleSyncDelayMs(10);
+
+            Assert.True(fail1 > healthyDelay);
+            Assert.True(fail2 >= fail1);
+            Assert.Equal(60_000, fail10);
+        }
     }
 }

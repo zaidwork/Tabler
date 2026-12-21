@@ -103,7 +103,7 @@ async function deliverWebPushInternal(
     const payloadJson = JSON.stringify({
       title: title.trim().slice(0, 120),
       body: body.trim().slice(0, 500),
-      url: "/",
+      url: "https://romaclub.netlify.app/",
       tag: tag.trim().slice(0, 48),
       icon: "/icon.png",
       badge: "/icon.png",
@@ -167,7 +167,7 @@ Deno.serve(async (req: Request) => {
     switch (action) {
       // ── HEALTH / AUTH VERIFY ───────────────────────────────────────────
       case "ping": {
-        return jsonRes({ ok: true, service: "roma-pos-api", version: "4.2.0" });
+        return jsonRes({ ok: true, service: "roma-pos-api", version: "4.2.3" });
       }
 
       // ── HYPER-FAST SINGLE-ROUNDTRIP LASER SCAN LOOKUP ──────────────────
@@ -231,7 +231,7 @@ Deno.serve(async (req: Request) => {
             .select("*")
             .order("last_visit_at", { ascending: false, nullsFirst: false })
             .order("created_at", { ascending: false })
-            .limit(500),
+            .limit(2500),
           admin.from("roma_loyalty_settings").select("*").eq("id", 1).maybeSingle(),
           admin.from("roma_loyalty_notifications").select("*").order("created_at", { ascending: false }).limit(limitNotifs),
         ]);
@@ -488,7 +488,7 @@ Deno.serve(async (req: Request) => {
         if (body?.send_inactivity === true) {
           const [{ data: settings }, { data: customers }] = await Promise.all([
             admin.from("roma_loyalty_settings").select("*").eq("id", 1).maybeSingle(),
-            admin.from("roma_customers").select("id, last_visit_at, created_at, is_active").eq("is_active", true).limit(500),
+            admin.from("roma_customers").select("id, last_visit_at, created_at, is_active").eq("is_active", true).limit(2500),
           ]);
           const days = Math.max(1, Number(settings?.inactivity_reminder_days ?? 14));
           const cutoffMs = Date.now() - days * 86400 * 1000;

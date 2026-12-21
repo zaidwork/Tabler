@@ -1,6 +1,7 @@
-// ROMA Club Customer PWA Service Worker v4.2 (Offline Barcode Card + Real Web Push + Live Refresh)
-const CACHE_NAME = 'roma-club-v4.2';
+// ROMA Club Customer PWA Service Worker v4.3 (0ms Static Cache + Offline Barcode + Real Web Push)
+const CACHE_NAME = 'roma-club-v4.3';
 const SHELL_ASSETS = ['/', '/index.html', '/manifest.json', '/icon.png', '/logo.png'];
+const APP_URL = 'https://romaclub.netlify.app/';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -23,6 +24,30 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname === '/sw.js') return;
 
+  // Cache-first for Vite hashed assets & static brand images (0ms repeat open + saves Netlify bandwidth!)
+  const isStaticAsset =
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.endsWith('.png') ||
+    url.pathname.endsWith('.svg') ||
+    url.pathname.endsWith('.woff2');
+
+  if (isStaticAsset) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res && res.status === 200 && res.type === 'basic') {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, clone).catch(() => {}));
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // Network-first with offline fallback for HTML / manifest
   event.respondWith(
     fetch(event.request)
       .then((res) => {
@@ -43,12 +68,12 @@ self.addEventListener('fetch', (event) => {
   );
 });
 
-// Real Web Push Handler (delivers notifications even when screen is locked + notifies open app to refresh!)
+// Real Web Push Handler (delivers notifications even when screen is locked + refreshes open app immediately!)
 self.addEventListener('push', (event) => {
   let data = {
     title: 'ROMA Cafe ☕',
     body: 'لديك تحديث جديد في بطاقة ROMA Club!',
-    url: '/',
+    url: APP_URL,
     icon: '/icon.png',
     badge: '/icon.png',
     tag: 'roma-club',
@@ -70,10 +95,11 @@ self.addEventListener('push', (event) => {
         icon: data.icon || '/icon.png',
         badge: data.badge || '/icon.png',
         tag: data.tag || 'roma-club',
+        renotify: true,
         dir: 'rtl',
         lang: 'ar',
         vibrate: [150, 80, 150],
-        data: { url: data.url || '/' },
+        data: { url: data.url || APP_URL },
       }),
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
         for (const client of clients) {
@@ -86,7 +112,7 @@ self.addEventListener('push', (event) => {
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
-  const targetUrl = event.notification?.data?.url || '/';
+  const targetUrl = event.notification?.data?.url || APP_URL;
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
