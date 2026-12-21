@@ -34,17 +34,60 @@ if (Test-Path .\PublishOutput) {
     Remove-Item -Path .\PublishOutput -Recurse -Force
 }
 
+# 0.5 Resolve Zero-Trust POS API Secret for build-time embedding (CI env var OR local Windows DPAPI, NEVER hardcoded in source!)
+$posSecretPlain = $env:ROMA_POS_API_SECRET
+if ([string]::IsNullOrWhiteSpace($posSecretPlain)) {
+    try {
+        $localSettings = Join-Path $env:LOCALAPPDATA "RomaCafe\app_settings.json"
+        if (Test-Path $localSettings) {
+            $parsedSettings = Get-Content -Path $localSettings -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($parsedSettings -and $parsedSettings.PosApiSecretProtected) {
+                Add-Type -AssemblyName System.Security -ErrorAction SilentlyContinue
+                $entropy = [System.Text.Encoding]::UTF8.GetBytes("ROMA_CAFE_POS_ZERO_TRUST_V42")
+                $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+                    [Convert]::FromBase64String($parsedSettings.PosApiSecretProtected),
+                    $entropy,
+                    [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+                )
+                $posSecretPlain = [System.Text.Encoding]::UTF8.GetString($plainBytes).Trim()
+            }
+        }
+    } catch {
+        $posSecretPlain = ""
+    }
+}
+
+$posSecretEncoded = ""
+if (-not [string]::IsNullOrWhiteSpace($posSecretPlain)) {
+    $mask = [System.Text.Encoding]::UTF8.GetBytes("ROMA_CAFE_BUILD_SECRET_MASK_V421")
+    $srcBytes = [System.Text.Encoding]::UTF8.GetBytes($posSecretPlain.Trim())
+    $xorBytes = New-Object byte[] $srcBytes.Length
+    for ($i = 0; $i -lt $srcBytes.Length; $i++) {
+        $xorBytes[$i] = $srcBytes[$i] -bxor $mask[$i % $mask.Length]
+    }
+    $posSecretEncoded = [Convert]::ToBase64String($xorBytes)
+    Write-Host "`n[Security] Zero-Trust POS key resolved & encoded for build-time embedding (0 plaintext in repo)." -ForegroundColor Green
+} else {
+    Write-Host "`n[Security] WARNING: ROMA_POS_API_SECRET not provided; built binary will require manual POS key entry in Admin Settings." -ForegroundColor Yellow
+}
+
 # 1. Publish self-contained win-x64 Release build
 Write-Host "`n[1/4] Publishing .NET 10 Self-Contained Release Build (v$NormalizedVersion)..." -ForegroundColor Yellow
-dotnet publish DoubleShoter.csproj `
-    -c Release `
-    -r win-x64 `
-    --self-contained true `
-    -p:PublishReadyToRun=true `
-    -p:Version=$NormalizedVersion `
-    -p:AssemblyVersion=$AssemblyVersion `
-    -p:FileVersion=$AssemblyVersion `
-    -o .\PublishOutput
+$publishArgs = @(
+    "publish", "DoubleShoter.csproj",
+    "-c", "Release",
+    "-r", "win-x64",
+    "--self-contained", "true",
+    "-p:PublishReadyToRun=true",
+    "-p:Version=$NormalizedVersion",
+    "-p:AssemblyVersion=$AssemblyVersion",
+    "-p:FileVersion=$AssemblyVersion",
+    "-o", ".\PublishOutput"
+)
+if (-not [string]::IsNullOrWhiteSpace($posSecretEncoded)) {
+    $publishArgs += "-p:PosApiSecretEncoded=$posSecretEncoded"
+}
+& dotnet @publishArgs
 
 if ($LASTEXITCODE -ne 0) {
     Write-Host "Build failed! Please check errors." -ForegroundColor Red

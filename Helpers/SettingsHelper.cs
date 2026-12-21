@@ -1,5 +1,7 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -75,6 +77,8 @@ namespace DoubleShoter.Helpers
         private static string SettingsPath => AppPaths.SettingsPath;
         private static AppSettings _current = new();
         private static readonly byte[] DpapiEntropy = Encoding.UTF8.GetBytes("ROMA_CAFE_POS_ZERO_TRUST_V42");
+        private static readonly byte[] BuildMaskBytes = Encoding.UTF8.GetBytes("ROMA_CAFE_BUILD_SECRET_MASK_V421");
+        private static readonly Lazy<string> BuiltInSecretCache = new(ReadBuiltInPosApiSecretFromAssembly);
 
         public static AppSettings Current
         {
@@ -221,6 +225,55 @@ namespace DoubleShoter.Helpers
             }
         }
 
+        public static string EncodeBuildSecret(string? plainSecret)
+        {
+            if (string.IsNullOrWhiteSpace(plainSecret)) return string.Empty;
+            byte[] plain = Encoding.UTF8.GetBytes(plainSecret.Trim());
+            byte[] masked = new byte[plain.Length];
+            for (int i = 0; i < plain.Length; i++)
+            {
+                masked[i] = (byte)(plain[i] ^ BuildMaskBytes[i % BuildMaskBytes.Length]);
+            }
+            return Convert.ToBase64String(masked);
+        }
+
+        public static string DecodeBuildSecret(string? encodedBase64)
+        {
+            if (string.IsNullOrWhiteSpace(encodedBase64)) return string.Empty;
+            try
+            {
+                byte[] masked = Convert.FromBase64String(encodedBase64.Trim());
+                if (masked.Length == 0) return string.Empty;
+                byte[] plain = new byte[masked.Length];
+                for (int i = 0; i < masked.Length; i++)
+                {
+                    plain[i] = (byte)(masked[i] ^ BuildMaskBytes[i % BuildMaskBytes.Length]);
+                }
+                return Encoding.UTF8.GetString(plain).Trim();
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        private static string ReadBuiltInPosApiSecretFromAssembly()
+        {
+            try
+            {
+                var attr = typeof(SettingsHelper).Assembly
+                    .GetCustomAttributes<AssemblyMetadataAttribute>()
+                    .FirstOrDefault(a => string.Equals(a.Key, "RomaPosBuiltInSecret", StringComparison.Ordinal));
+                return attr != null ? DecodeBuildSecret(attr.Value) : string.Empty;
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        public static bool HasBuiltInPosApiSecret() => !string.IsNullOrWhiteSpace(BuiltInSecretCache.Value);
+
         public static string GetPosApiSecret()
         {
             lock (_settingsLock)
@@ -231,7 +284,10 @@ namespace DoubleShoter.Helpers
 
             // Optional environment variable override for automated setups/tests
             string? envSecret = Environment.GetEnvironmentVariable("ROMA_POS_API_SECRET");
-            return string.IsNullOrWhiteSpace(envSecret) ? string.Empty : envSecret.Trim();
+            if (!string.IsNullOrWhiteSpace(envSecret)) return envSecret.Trim();
+
+            // Built-in build-time injected secret (zero manual paste on monitoring & shop PCs!)
+            return BuiltInSecretCache.Value;
         }
 
         public static bool HasPosApiSecret() => !string.IsNullOrWhiteSpace(GetPosApiSecret());

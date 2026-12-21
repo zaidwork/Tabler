@@ -1303,6 +1303,24 @@ namespace DoubleShoter.Tests
         }
 
         [Fact]
+        public void SettingsHelper_BuildTimeSecretCodec_RoundtripsAndHidesPlaintext()
+        {
+            const string sampleSecret = "roma_pos_synthetic_unit_test_value";
+            string encoded = DoubleShoter.Helpers.SettingsHelper.EncodeBuildSecret(sampleSecret);
+
+            Assert.False(string.IsNullOrWhiteSpace(encoded));
+            Assert.NotEqual(sampleSecret, encoded);
+            Assert.DoesNotContain("roma_pos_", encoded, StringComparison.OrdinalIgnoreCase);
+
+            string decoded = DoubleShoter.Helpers.SettingsHelper.DecodeBuildSecret(encoded);
+            Assert.Equal(sampleSecret, decoded);
+
+            // Invalid base64 or empty string must fail safely without throwing
+            Assert.Equal(string.Empty, DoubleShoter.Helpers.SettingsHelper.DecodeBuildSecret("!!!bad-base64!!!"));
+            Assert.Equal(string.Empty, DoubleShoter.Helpers.SettingsHelper.DecodeBuildSecret(string.Empty));
+        }
+
+        [Fact]
         public void LoyaltyFastScanCache_ReturnsInstantMatchByCardCodeOrPhone_AndScannerSignalsCompleteCode()
         {
             DoubleShoter.Services.LoyaltyService.Instance.ClearCache();

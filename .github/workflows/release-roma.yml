@@ -105,7 +105,11 @@ jobs:
           RELEASE_NOTES: ${{ steps.meta.outputs.notes }}
           REPO_OWNER: ${{ github.repository_owner }}
           REPO_NAME: ${{ github.event.repository.name }}
+          ROMA_POS_API_SECRET: ${{ secrets.ROMA_POS_API_SECRET }}
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:ROMA_POS_API_SECRET)) {
+            Write-Warning "GitHub Actions Secret 'ROMA_POS_API_SECRET' is not set yet. Add it in Repo Settings -> Secrets -> Actions so OTA builds auto-embed the Zero-Trust POS key."
+          }
           & .\build_installer.ps1 `
             -Version $env:RELEASE_VERSION `
             -ReleaseNotes $env:RELEASE_NOTES `

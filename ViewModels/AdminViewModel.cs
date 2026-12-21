@@ -474,9 +474,11 @@ namespace DoubleShoter.ViewModels
             SupabaseAnonKey = SettingsHelper.Current.SupabaseAnonKey;
             AutoCloudSync = SettingsHelper.Current.AutoCloudSync;
             PosApiSecretInput = string.Empty;
-            PosApiSecretStatus = SettingsHelper.HasPosApiSecret()
-                ? "مفعّل ومحمي بتشفير Windows DPAPI (اتصال Zero-Trust جاهز)"
-                : "غير مفعّل بعد — الصق مفتاح الربط الأمني للسحابة (POS Key) واضغط تفعيل";
+            PosApiSecretStatus = SettingsHelper.HasBuiltInPosApiSecret()
+                ? "مفعّل تلقائياً ومدمج بأمان داخل هذه النسخة (اتصال Zero-Trust جاهز على جميع أجهزتك)"
+                : (SettingsHelper.HasPosApiSecret()
+                    ? "مفعّل ومحمي بتشفير Windows DPAPI (اتصال Zero-Trust جاهز)"
+                    : "غير مفعّل بعد — الصق مفتاح الربط الأمني للسحابة (POS Key) واضغط تفعيل");
 
             
             SelectedCity = SettingsHelper.Current.SelectedCity;
