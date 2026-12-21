@@ -1251,5 +1251,37 @@ namespace DoubleShoter.Tests
             Assert.Equal(39.0, analytics.AverageSpendPerVisit, 2);
             Assert.Contains("مساءً", analytics.PeakAttendancePeriod);
         }
+
+        [Fact]
+        public void ViewsXaml_RunBindingsMustBeOneWay_AndLoyaltyInputsMustNotClipCairoFont()
+        {
+            // Locate repository root relative to test assembly
+            string? dir = AppContext.BaseDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "DoubleShoter.csproj")))
+            {
+                dir = Directory.GetParent(dir)?.FullName;
+            }
+            Assert.NotNull(dir);
+
+            string viewsDir = Path.Combine(dir!, "Views");
+            var runBindingRegex = new System.Text.RegularExpressions.Regex(@"<Run\b[^>]*Text=""\{Binding\b([^}]*)\}""", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+            foreach (string xamlFile in Directory.GetFiles(viewsDir, "*.xaml"))
+            {
+                string content = File.ReadAllText(xamlFile);
+                foreach (System.Text.RegularExpressions.Match m in runBindingRegex.Matches(content))
+                {
+                    string bindingExpr = m.Groups[1].Value;
+                    Assert.True(
+                        bindingExpr.Contains("Mode=OneWay", StringComparison.OrdinalIgnoreCase),
+                        $"WPF <Run> defaults to TwoWay and crashes on read-only properties! Add Mode=OneWay in {Path.GetFileName(xamlFile)}: {m.Value}");
+                }
+            }
+
+            // Ensure LoyaltyView.xaml has no cramped TextBox heights (<44px) that clip Arabic Cairo font
+            string loyaltyXaml = File.ReadAllText(Path.Combine(viewsDir, "LoyaltyView.xaml"));
+            var crampedTextBoxRegex = new System.Text.RegularExpressions.Regex(@"<TextBox\b[^>]*\bHeight=""(3[0-9]|4[0-2])""");
+            Assert.False(crampedTextBoxRegex.IsMatch(loyaltyXaml), "Found cramped TextBox Height (<44px) in LoyaltyView.xaml that clips Cairo Arabic text!");
+        }
     }
 }

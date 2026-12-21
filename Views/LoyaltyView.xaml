@@ -290,16 +290,16 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Border Grid.Column="0" Background="White" CornerRadius="6" Padding="7,2" Margin="0,0,6,0" BorderBrush="#E5D8CC" BorderThickness="1">
                                                     <TextBlock FontSize="11" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}">
-                                                        <Run Text="{Binding Points}"/><Run Text=" نقطة"/>
+                                                        <Run Text="{Binding Points, Mode=OneWay}"/><Run Text=" نقطة"/>
                                                     </TextBlock>
                                                 </Border>
                                                 <Border Grid.Column="1" Background="White" CornerRadius="6" Padding="7,2" Margin="0,0,6,0" BorderBrush="#E5D8CC" BorderThickness="1">
                                                     <TextBlock FontSize="11" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}">
-                                                        <Run Text="{Binding Stamps}"/><Run Text=" ختم"/>
+                                                        <Run Text="{Binding Stamps, Mode=OneWay}"/><Run Text=" ختم"/>
                                                     </TextBlock>
                                                 </Border>
                                                 <TextBlock Grid.Column="2" HorizontalAlignment="Left" VerticalAlignment="Center" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource CoffeeWarmBrush}">
-                                                    <Run Text="زيارات: "/><Run Text="{Binding TotalVisits}"/>
+                                                    <Run Text="زيارات: "/><Run Text="{Binding TotalVisits, Mode=OneWay}"/>
                                                 </TextBlock>
                                             </Grid>
                                         </Grid>
@@ -344,8 +344,8 @@
                                                     </Border>
                                                 </WrapPanel>
                                                 <TextBlock FontSize="12" Foreground="#E5D8CC" Margin="0,3,0,0">
-                                                    <Run Text="الهاتف: "/><Run Text="{Binding SelectedCustomer.Phone}"/>
-                                                    <Run Text="   •   تاريخ الميلاد: "/><Run Text="{Binding SelectedCustomer.BirthDateDisplay}"/>
+                                                    <Run Text="الهاتف: "/><Run Text="{Binding SelectedCustomer.Phone, Mode=OneWay}"/>
+                                                    <Run Text="   •   تاريخ الميلاد: "/><Run Text="{Binding SelectedCustomer.BirthDateDisplay, Mode=OneWay}"/>
                                                 </TextBlock>
                                             </StackPanel>
                                         </StackPanel>
@@ -439,7 +439,7 @@
                                         <Border Grid.Column="6" Background="{StaticResource CoffeeCreamBrush}" CornerRadius="10" Padding="12,8" BorderBrush="#EAE0D5" BorderThickness="1">
                                             <StackPanel>
                                                 <TextBlock Text="آخر وقت مسح للكرت" FontSize="11" Foreground="{StaticResource CoffeeWarmBrush}" FontWeight="SemiBold"/>
-                                                <TextBlock Text="{Binding LastScanDisplay}" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" FlowDirection="LeftToRight" HorizontalAlignment="Right" Margin="0,2,0,0"/>
+                                                <TextBlock Text="{Binding LastScanDisplay}" FontSize="12.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" FlowDirection="LeftToRight" HorizontalAlignment="Left" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </Border>
                                     </Grid>
@@ -509,14 +509,14 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="نوع الخصم الدائم:" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,4"/>
-                                            <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="40">
+                                            <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44">
                                                 <ComboBox ItemsSource="{Binding AutoDiscountTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding EditAutoDiscountType}"
-                                                          Background="Transparent" BorderThickness="0" Height="38" Padding="10,4" FontSize="13"/>
+                                                          Background="Transparent" BorderThickness="0" Height="42" Padding="10,4" FontSize="13"/>
                                             </Border>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="قيمة الخصم (% أو ₪):" FontSize="11.5" FontWeight="Bold" Foreground="{StaticResource CoffeeDeepBrush}" Margin="0,0,0,4"/>
-                                            <TextBox Text="{Binding EditAutoDiscountValue}" MinHeight="40" Height="40"/>
+                                            <TextBox Text="{Binding EditAutoDiscountValue}" MinHeight="44" Height="44" Padding="10,4"/>
                                         </StackPanel>
                                     </Grid>
 
@@ -564,15 +564,15 @@
                                         </Grid.ColumnDefinitions>
                                         <StackPanel Grid.Column="0">
                                             <TextBlock Text="الاسم الكامل:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
-                                            <TextBox Text="{Binding EditFullName}" MinHeight="40" Height="40"/>
+                                            <TextBox Text="{Binding EditFullName}" MinHeight="44" Height="44" Padding="10,4"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="2">
                                             <TextBlock Text="رقم الهاتف:" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
-                                            <TextBox Text="{Binding EditPhone}" MinHeight="40" Height="40" FlowDirection="LeftToRight" TextAlignment="Right"/>
+                                            <TextBox Text="{Binding EditPhone}" MinHeight="44" Height="44" Padding="10,4" FlowDirection="LeftToRight" TextAlignment="Right"/>
                                         </StackPanel>
                                         <StackPanel Grid.Column="4">
                                             <TextBlock Text="تاريخ الميلاد (اختياري YYYY-MM-DD):" FontSize="11.5" FontWeight="Bold" Margin="0,0,0,4"/>
-                                            <TextBox Text="{Binding EditBirthDate}" MinHeight="40" Height="40" FlowDirection="LeftToRight" TextAlignment="Right"/>
+                                            <TextBox Text="{Binding EditBirthDate}" MinHeight="44" Height="44" Padding="10,4" FlowDirection="LeftToRight" TextAlignment="Right"/>
                                         </StackPanel>
                                     </Grid>
                                 </StackPanel>
@@ -601,15 +601,15 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="تعديل النقاط (+ أو -):" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding AdjustPointsDelta}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding AdjustPointsDelta}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="تعديل الأختام (+ أو -):" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding AdjustStampsDelta}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding AdjustStampsDelta}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
                                         <TextBlock Text="السبب / ملاحظة:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                        <TextBox Text="{Binding AdjustNotes}" MinHeight="38" Height="38" Margin="0,0,0,12"/>
+                                        <TextBox Text="{Binding AdjustNotes}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,12"/>
                                         <Button Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="40" Command="{Binding ApplyManualBalanceAdjustCommand}">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                                 <materialDesign:PackIcon Kind="CheckCircleOutline" Width="17" Height="17" Foreground="White" Margin="0,0,6,0" VerticalAlignment="Center"/>
@@ -627,7 +627,7 @@
                                             <TextBlock Text="منح هدية أو كوبون لمرة واحدة" FontSize="14.5" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <TextBlock Text="عنوان الهدية الظاهر للزبون:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                        <TextBox Text="{Binding NewGiftTitle}" MinHeight="38" Height="38" Margin="0,0,0,8"/>
+                                        <TextBox Text="{Binding NewGiftTitle}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,8"/>
 
                                         <Grid Margin="0,0,0,8">
                                             <Grid.ColumnDefinitions>
@@ -639,18 +639,18 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="النوع:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="38">
+                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44">
                                                     <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding NewGiftType}"
-                                                              Background="Transparent" BorderThickness="0" Height="36" Padding="8,2" FontSize="12"/>
+                                                              Background="Transparent" BorderThickness="0" Height="42" Padding="8,2" FontSize="12"/>
                                                 </Border>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="القيمة:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding NewGiftValue}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding NewGiftValue}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="4">
                                                 <TextBlock Text="أيام الصلاحية:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding NewGiftExpiryDays}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding NewGiftExpiryDays}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
 
@@ -735,7 +735,7 @@
                                             <DataGridTemplateColumn Header="تاريخ ووقت الحضور" Width="145">
                                                 <DataGridTemplateColumn.CellTemplate>
                                                     <DataTemplate>
-                                                        <TextBlock Text="{Binding CreatedAtDisplay}" FlowDirection="LeftToRight" HorizontalAlignment="Right" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeDeepBrush}"/>
+                                                        <TextBlock Text="{Binding CreatedAtDisplay}" FlowDirection="LeftToRight" HorizontalAlignment="Left" VerticalAlignment="Center" FontFamily="Consolas" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource CoffeeDeepBrush}"/>
                                                     </DataTemplate>
                                                 </DataGridTemplateColumn.CellTemplate>
                                             </DataGridTemplateColumn>
@@ -808,13 +808,13 @@
                                     <TextBlock Text="{Binding SelectedCustomerTargetLabel}" FontSize="12" Foreground="{StaticResource CoffeeWarmBrush}" Margin="0,0,0,12"/>
 
                                     <TextBlock Text="نوع الإشعار:" FontSize="12" FontWeight="Bold" Margin="0,0,0,4"/>
-                                    <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="40" Margin="0,0,0,10">
+                                    <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44" Margin="0,0,0,10">
                                         <ComboBox ItemsSource="{Binding NotificationTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding NotifType}"
-                                                  Background="Transparent" BorderThickness="0" Height="38" Padding="10,4" FontSize="13"/>
+                                                  Background="Transparent" BorderThickness="0" Height="42" Padding="10,4" FontSize="13"/>
                                     </Border>
 
                                     <TextBlock Text="عنوان الإشعار:" FontSize="12" FontWeight="Bold" Margin="0,0,0,4"/>
-                                    <TextBox Text="{Binding NotifTitle}" MinHeight="40" Height="40" Margin="0,0,0,10"/>
+                                    <TextBox Text="{Binding NotifTitle}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,10"/>
 
                                     <TextBlock Text="نص العرض أو الرسالة:" FontSize="12" FontWeight="Bold" Margin="0,0,0,4"/>
                                     <TextBox Text="{Binding NotifBody}" Height="96" AcceptsReturn="True" TextWrapping="Wrap" VerticalContentAlignment="Top" Padding="10" Margin="0,0,0,14"/>
@@ -965,15 +965,15 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="كل مبلغ (₪):" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingCurrencyUnit, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingCurrencyUnit, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="يمنح (نقاط):" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingPointsPerCurrency, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingPointsPerCurrency, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="4">
                                                 <TextBlock Text="الهدف لفتح مكافأة:" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingPointsTarget, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingPointsTarget, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
@@ -993,11 +993,11 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="الحد الأدنى للفاتورة لاحتساب ختم (₪):" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingStampMinOrder, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingStampMinOrder, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="عدد الأختام المطلوب لفتح مكافأة:" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingStampsTarget, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingStampsTarget, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
@@ -1013,7 +1013,7 @@
                                             <TextBlock Text="المكافأة التلقائية عند بلوغ الهدف" FontSize="15" FontWeight="Bold" Foreground="{StaticResource SuccessBrush}" VerticalAlignment="Center"/>
                                         </StackPanel>
                                         <TextBlock Text="عنوان المكافأة الظاهر للزبون:" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                        <TextBox Text="{Binding SettingAutoRewardTitle, UpdateSourceTrigger=PropertyChanged}" MinHeight="40" Height="40" Margin="0,0,0,10"/>
+                                        <TextBox Text="{Binding SettingAutoRewardTitle, UpdateSourceTrigger=PropertyChanged}" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,0,10"/>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="1.5*"/>
@@ -1022,14 +1022,14 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="نوع المكافأة:" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="40">
+                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44">
                                                     <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding SettingAutoRewardType}"
-                                                              Background="Transparent" BorderThickness="0" Height="38" Padding="10,4" FontSize="12.5"/>
+                                                              Background="Transparent" BorderThickness="0" Height="42" Padding="10,4" FontSize="12.5"/>
                                                 </Border>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="القيمة (₪ أو %):" FontSize="12" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingAutoRewardValue}" MinHeight="40" Height="40"/>
+                                                <TextBox Text="{Binding SettingAutoRewardValue}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>
@@ -1053,34 +1053,34 @@
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="عنوان هدية الميلاد:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingBirthdayRewardTitle}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding SettingBirthdayRewardTitle}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="النوع:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="38">
+                                                <Border Background="{StaticResource CoffeeCreamBrush}" CornerRadius="8" BorderBrush="{StaticResource CoffeeLightTanBrush}" BorderThickness="1" Height="44">
                                                     <ComboBox ItemsSource="{Binding RewardTypes}" SelectedValuePath="Key" DisplayMemberPath="Label" SelectedValue="{Binding SettingBirthdayRewardType}"
-                                                              Background="Transparent" BorderThickness="0" Height="36" Padding="8,2" FontSize="11.5"/>
+                                                              Background="Transparent" BorderThickness="0" Height="42" Padding="8,2" FontSize="11.5"/>
                                                 </Border>
                                             </StackPanel>
                                             <StackPanel Grid.Column="4">
                                                 <TextBlock Text="القيمة:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingBirthdayRewardValue}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding SettingBirthdayRewardValue}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
 
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="140"/>
+                                                <ColumnDefinition Width="150"/>
                                                 <ColumnDefinition Width="12"/>
                                                 <ColumnDefinition Width="*"/>
                                             </Grid.ColumnDefinitions>
                                             <StackPanel Grid.Column="0">
                                                 <TextBlock Text="تذكير الغائبين بعد (يوم):" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingInactivityDays}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding SettingInactivityDays}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                             <StackPanel Grid.Column="2">
                                                 <TextBlock Text="رسالة التذكير التلقائية:" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,4"/>
-                                                <TextBox Text="{Binding SettingInactivityMessage}" MinHeight="38" Height="38"/>
+                                                <TextBox Text="{Binding SettingInactivityMessage}" MinHeight="44" Height="44" Padding="10,4"/>
                                             </StackPanel>
                                         </Grid>
                                     </StackPanel>

@@ -41,11 +41,11 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBox x:Name="SearchBox" Grid.Column="0" Height="40" Margin="0,0,8,0"
+                <TextBox x:Name="SearchBox" Grid.Column="0" MinHeight="44" Height="44" Padding="10,4" Margin="0,0,8,0"
                          ToolTip="امسح الباركود بالليزر مباشرة (عربي أو إنجليزي) أو اكتب رقم الكرت (RM-...) أو رقم الجوال أو الاسم"
                          KeyDown="SearchBox_KeyDown"
                          TextChanged="SearchBox_TextChanged"/>
-                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="40" Padding="14,0" Click="Search_Click">
+                <Button Grid.Column="1" Style="{StaticResource TouchButtonStyle}" Background="{StaticResource CoffeeWarmBrush}" Height="44" Padding="14,0" Click="Search_Click">
                     <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                         <materialDesign:PackIcon Kind="Magnify" Width="17" Height="17" Margin="0,0,5,0" Foreground="White" VerticalAlignment="Center"/>
                         <TextBlock Text="بحث / مسح" FontSize="12.5" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"/>
