@@ -122,6 +122,10 @@ namespace DoubleShoter.Services
                         {
                             IsConnected = await SyncAllDomainsCycleAsync(ct).ConfigureAwait(false);
                             consecutiveFailures = IsConnected ? 0 : Math.Min(consecutiveFailures + 1, 10);
+                            if (IsConnected)
+                            {
+                                _ = LoyaltyService.Instance.ProcessPendingAwardsQueueAsync(ct);
+                            }
                         }
                         else
                         {

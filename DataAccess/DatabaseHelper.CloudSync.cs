@@ -177,7 +177,7 @@ namespace DoubleShoter.DataAccess
                 "debts" => JsonSerializer.Serialize(new
                 {
                     debtors = ReadRows(conn, "SELECT id, name, phone, createdAt FROM debtors ORDER BY id ASC;"),
-                    debts = ReadRows(conn, "SELECT id, debtorId, orderId, amount, remainingAmount, notes, createdAt, status FROM debts ORDER BY id ASC;"),
+                    debts = ReadRows(conn, "SELECT id, debtorId, orderId, amount, remainingAmount, notes, createdAt, status, loyaltyJson, COALESCE(loyaltyAwarded, 0) AS loyaltyAwarded FROM debts ORDER BY id ASC;"),
                     debt_payments = ReadRows(conn, "SELECT id, debtorId, debtId, amountPaid, paymentMethod, notes, paidAt, shiftId FROM debt_payments ORDER BY id ASC;"),
                     debt_payment_allocations = ReadRows(conn, "SELECT id, paymentId, debtId, allocatedAmount FROM debt_payment_allocations ORDER BY id ASC;")
                 }),
@@ -400,7 +400,7 @@ namespace DoubleShoter.DataAccess
                     ReplaceTableRows(conn, tx, "debt_payments", root.GetProperty("debt_payments"),
                         new[] { "id", "debtorId", "debtId", "amountPaid", "paymentMethod", "notes", "paidAt", "shiftId" });
                     ReplaceTableRows(conn, tx, "debts", root.GetProperty("debts"),
-                        new[] { "id", "debtorId", "orderId", "amount", "remainingAmount", "notes", "createdAt", "status" });
+                        new[] { "id", "debtorId", "orderId", "amount", "remainingAmount", "notes", "createdAt", "status", "loyaltyJson", "loyaltyAwarded" });
                     ReplaceTableRows(conn, tx, "debtors", root.GetProperty("debtors"),
                         new[] { "id", "name", "phone", "createdAt" });
                     break;

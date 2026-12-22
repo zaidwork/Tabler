@@ -34,6 +34,7 @@ import {
   filterNotificationsSinceJoin,
   formatRelativeTimeAr,
   formatRewardBadge,
+  isRewardAvailable,
 } from './lib/loyaltyHelpers';
 
 const PORTAL_CACHE_KEY = 'roma_club_portal_cache_v1';
@@ -237,7 +238,7 @@ export default function App() {
   );
 
   const availableRewards = useMemo(
-    () => (portal?.rewards || []).filter((r) => r.status === 'Available'),
+    () => (portal?.rewards || []).filter((r) => isRewardAvailable(r)),
     [portal]
   );
 
@@ -484,7 +485,7 @@ export default function App() {
               </div>
             ) : (
               (portal?.rewards || []).map((reward) => {
-                const isAvail = reward.status === 'Available';
+                const isAvail = isRewardAvailable(reward);
                 return (
                   <div
                     key={reward.id}

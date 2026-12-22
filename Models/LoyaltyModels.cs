@@ -436,4 +436,34 @@ namespace DoubleShoter.Models
             }
         }
     }
+
+    public sealed class DeferredDebtLoyaltyEntry
+    {
+        public long CustomerId { get; set; }
+        public string FullName { get; set; } = string.Empty;
+        public string CardCode { get; set; } = string.Empty;
+        public double ShareTotal { get; set; }
+        public int TableNumber { get; set; }
+        public List<OrderItem> Items { get; set; } = new();
+        public string ScannedAtIso { get; set; } = string.Empty;
+    }
+
+    public sealed class PendingLoyaltyAwardRecord
+    {
+        public long Id { get; set; }
+        public string IdempotencyKey { get; set; } = string.Empty;
+        public long CustomerId { get; set; }
+        public string CustomerName { get; set; } = string.Empty;
+        public double OrderTotal { get; set; }
+        public long OrderId { get; set; }
+        public int TableNumber { get; set; }
+        public string CashierName { get; set; } = string.Empty;
+        public long? RedeemedRewardId { get; set; }
+        public string ItemsJson { get; set; } = "[]";
+        public string ItemsSummary { get; set; } = string.Empty;
+        public string ScannedAtIso { get; set; } = string.Empty;
+        public string? VisitNote { get; set; }
+        public bool RedeemOnly { get; set; }
+        public int Attempts { get; set; }
+    }
 }

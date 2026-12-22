@@ -13,6 +13,7 @@ import {
   filterNotificationsSinceJoin,
   countUnreadNotifications,
   formatRelativeTimeAr,
+  isRewardAvailable,
 } from './loyaltyHelpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -132,4 +133,14 @@ test('production URL, Open Graph share card, compressed assets, and free-tier gu
   // SQL schema must filter broadcast notifications by customer created_at
   const schemaSql = fs.readFileSync(path.join(repoRoot, 'supabase_schema.sql'), 'utf8');
   assert.match(schemaSql, /customer_id IS NULL AND created_at >= v_customer_created_at/);
+});
+
+test('isRewardAvailable rejects expired rewards even when status is still Available', () => {
+  const now = Date.parse('2026-12-23T00:00:00.000Z');
+  assert.equal(isRewardAvailable({ status: 'Available', expires_at: null }, now), true);
+  assert.equal(isRewardAvailable({ status: 'Available', expires_at: '2026-12-24T00:00:00.000Z' }, now), true);
+  assert.equal(isRewardAvailable({ status: 'Available', expires_at: '2026-12-22T23:59:59.000Z' }, now), false);
+  assert.equal(isRewardAvailable({ status: 'Available', expires_at: '2026-12-23T00:00:00.000Z' }, now), false);
+  assert.equal(isRewardAvailable({ status: 'Redeemed', expires_at: '2026-12-30T00:00:00.000Z' }, now), false);
+  assert.equal(isRewardAvailable({ status: 'Expired', expires_at: null }, now), false);
 });

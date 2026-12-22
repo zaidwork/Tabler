@@ -167,7 +167,7 @@ Deno.serve(async (req: Request) => {
     switch (action) {
       // ── HEALTH / AUTH VERIFY ───────────────────────────────────────────
       case "ping": {
-        return jsonRes({ ok: true, service: "roma-pos-api", version: "4.2.3" });
+        return jsonRes({ ok: true, service: "roma-pos-api", version: "4.2.4" });
       }
 
       // ── HYPER-FAST SINGLE-ROUNDTRIP LASER SCAN LOOKUP ──────────────────
@@ -205,11 +205,13 @@ Deno.serve(async (req: Request) => {
           return jsonRes({ ok: true, found: false, settings });
         }
 
+        const nowIso = new Date().toISOString();
         const { data: rewards } = await admin
           .from("roma_customer_rewards")
           .select("*")
           .eq("customer_id", customer.id)
           .eq("status", "Available")
+          .or(`expires_at.is.null,expires_at.gt.${nowIso}`)
           .order("created_at", { ascending: false })
           .limit(30);
 
@@ -248,6 +250,14 @@ Deno.serve(async (req: Request) => {
       case "customer_detail": {
         const customerId = Number(body?.customer_id ?? 0);
         if (customerId <= 0) return jsonRes({ ok: false, error: "INVALID_CUSTOMER_ID" }, 400);
+
+        const nowIso = new Date().toISOString();
+        await admin
+          .from("roma_customer_rewards")
+          .update({ status: "Expired" })
+          .eq("customer_id", customerId)
+          .eq("status", "Available")
+          .lte("expires_at", nowIso);
 
         const [custRes, setRes, rewRes, txRes] = await Promise.all([
           admin.from("roma_customers").select("*").eq("id", customerId).maybeSingle(),
@@ -432,10 +442,12 @@ Deno.serve(async (req: Request) => {
           p_items_summary: String(body?.items_summary ?? ""),
           p_scanned_at: body?.scanned_at ?? null,
           p_visit_note: body?.visit_note ?? null,
+          p_idempotency_key: body?.idempotency_key ? String(body.idempotency_key).trim().slice(0, 120) : null,
+          p_redeem_only: Boolean(body?.redeem_only),
         });
         if (error) return jsonRes({ ok: false, error: error.message }, 400);
 
-        if (data?.ok && data?.notification_body) {
+        if (data?.ok && !data?.duplicate && !data?.redeem_only && data?.notification_body) {
           await deliverWebPushInternal(
             admin,
             Number(body?.customer_id ?? 0),

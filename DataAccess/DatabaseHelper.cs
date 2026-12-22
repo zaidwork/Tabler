@@ -299,6 +299,27 @@ namespace DoubleShoter.DataAccess
                         allocatedAmount REAL NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_dpa_paymentId ON debt_payment_allocations(paymentId);
+
+                    CREATE TABLE IF NOT EXISTS pending_loyalty_awards (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        idempotencyKey TEXT NOT NULL UNIQUE,
+                        customerId INTEGER NOT NULL,
+                        customerName TEXT NOT NULL DEFAULT '',
+                        orderTotal REAL NOT NULL DEFAULT 0,
+                        orderId INTEGER NOT NULL DEFAULT 0,
+                        tableNumber INTEGER NOT NULL DEFAULT 0,
+                        cashierName TEXT NOT NULL DEFAULT 'كاشير',
+                        redeemedRewardId INTEGER NULL,
+                        itemsJson TEXT NOT NULL DEFAULT '[]',
+                        itemsSummary TEXT NOT NULL DEFAULT '',
+                        scannedAtIso TEXT NOT NULL DEFAULT '',
+                        visitNote TEXT NULL,
+                        redeemOnly INTEGER NOT NULL DEFAULT 0,
+                        attempts INTEGER NOT NULL DEFAULT 0,
+                        lastError TEXT NULL,
+                        createdAt TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_pla_createdAt ON pending_loyalty_awards(id ASC);
                 ";
 
                 using (var command = new SqliteCommand(createTablesSql, connection))
@@ -319,6 +340,8 @@ namespace DoubleShoter.DataAccess
                 AddColumnIfNotExists(connection, "shifts", "shortageOverage", "REAL DEFAULT 0");
                 AddColumnIfNotExists(connection, "users", "rating", "REAL DEFAULT 5.0");
                 AddColumnIfNotExists(connection, "users", "evaluationNotes", "TEXT NULL");
+                AddColumnIfNotExists(connection, "debts", "loyaltyJson", "TEXT NULL");
+                AddColumnIfNotExists(connection, "debts", "loyaltyAwarded", "INTEGER DEFAULT 0");
 
                 using (var shiftIdxCmd = new SqliteCommand("CREATE INDEX IF NOT EXISTS idx_orders_shiftId ON orders(shiftId);", connection))
                 {
@@ -1894,7 +1917,7 @@ namespace DoubleShoter.DataAccess
             return null;
         }
 
-        public static void CloseTableAndPay(int tableId, int orderId, string paymentMethod, int cashierId, int? debtorId = null, string? debtNotes = null)
+        public static void CloseTableAndPay(int tableId, int orderId, string paymentMethod, int cashierId, int? debtorId = null, string? debtNotes = null, string? deferredDebtLoyaltyJson = null)
         {
             if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && !debtorId.HasValue)
             {
@@ -1946,17 +1969,18 @@ namespace DoubleShoter.DataAccess
                 var items = JsonSerializer.Deserialize<List<OrderItem>>(itemsJson) ?? new List<OrderItem>();
                 DeductInventoryForItems(connection, transaction, items);
 
-                // 3. If payment is Debt, insert into debts table
+                // 3. If payment is Debt, insert into debts table (with optional deferred loyalty JSON awarded only when paid off)
                 if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && debtorId.HasValue)
                 {
                     using var cmd = new SqliteCommand(@"
-                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
-                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction);
+                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status, loyaltyJson, loyaltyAwarded)
+                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending', @loyaltyJson, 0)", connection, transaction);
                     cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
                     cmd.Parameters.AddWithValue("@orderId", orderId);
                     cmd.Parameters.AddWithValue("@amount", Math.Round(Math.Max(0, orderTotal), 2));
                     cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("@createdAt", completedAtStr);
+                    cmd.Parameters.AddWithValue("@loyaltyJson", string.IsNullOrWhiteSpace(deferredDebtLoyaltyJson) ? DBNull.Value : deferredDebtLoyaltyJson);
                     cmd.ExecuteNonQuery();
                 }
 
@@ -3133,7 +3157,7 @@ namespace DoubleShoter.DataAccess
             }
         }
 
-        public static int ProcessPartialPayment(int tableId, int orderId, int cashierId, string paidItemsJson, double paidTotal, string paymentMethod, string remainingItemsJson, double remainingTotal, int? debtorId = null, string? debtNotes = null, double paidDiscount = 0, double? remainingDiscount = null)
+        public static int ProcessPartialPayment(int tableId, int orderId, int cashierId, string paidItemsJson, double paidTotal, string paymentMethod, string remainingItemsJson, double remainingTotal, int? debtorId = null, string? debtNotes = null, double paidDiscount = 0, double? remainingDiscount = null, string? deferredDebtLoyaltyJson = null)
         {
             if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && !debtorId.HasValue)
                 throw new ArgumentException("لا يمكن تسجيل الدفع الجزئي كدين بدون تحديد اسم المدين.", nameof(debtorId));
@@ -3185,13 +3209,14 @@ namespace DoubleShoter.DataAccess
                 if (string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase) && debtorId.HasValue)
                 {
                     using var cmd = new SqliteCommand(@"
-                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status)
-                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending')", connection, transaction);
+                        INSERT INTO debts (debtorId, orderId, amount, remainingAmount, notes, createdAt, status, loyaltyJson, loyaltyAwarded)
+                        VALUES (@debtorId, @orderId, @amount, @amount, @notes, @createdAt, 'Pending', @loyaltyJson, 0)", connection, transaction);
                     cmd.Parameters.AddWithValue("@debtorId", debtorId.Value);
                     cmd.Parameters.AddWithValue("@orderId", newOrderId);
                     cmd.Parameters.AddWithValue("@amount", Math.Round(paidTotal, 2));
                     cmd.Parameters.AddWithValue("@notes", (object?)debtNotes ?? DBNull.Value);
                     cmd.Parameters.AddWithValue("@createdAt", nowStr);
+                    cmd.Parameters.AddWithValue("@loyaltyJson", string.IsNullOrWhiteSpace(deferredDebtLoyaltyJson) ? DBNull.Value : deferredDebtLoyaltyJson);
                     cmd.ExecuteNonQuery();
                 }
 
@@ -3833,17 +3858,34 @@ namespace DoubleShoter.DataAccess
                     paymentId = (long)(cmd.ExecuteScalar() ?? 0L);
                 }
 
-                // 2. Update remainingAmount and status of debts + record exact allocations
+                // 2. Update remainingAmount and status of debts + record exact allocations + enqueue deferred ROMA Club loyalty when paid in full!
                 if (debtId.HasValue)
                 {
                     double newRem = Math.Round(Math.Max(0, outstandingBalance - amount), 2);
                     if (newRem <= 0.01) newRem = 0.0;
                     string newStatus = newRem <= 0.0 ? "Paid" : "Pending";
 
-                    using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status WHERE id = @debtId", connection, transaction))
+                    long debtOrderId = 0;
+                    string? loyaltyJson = null;
+                    int loyaltyAwarded = 0;
+                    using (var infoCmd = new SqliteCommand("SELECT COALESCE(orderId, 0), loyaltyJson, COALESCE(loyaltyAwarded, 0) FROM debts WHERE id = @debtId", connection, transaction))
+                    {
+                        infoCmd.Parameters.AddWithValue("@debtId", debtId.Value);
+                        using var ir = infoCmd.ExecuteReader();
+                        if (ir.Read())
+                        {
+                            debtOrderId = ir.GetInt64(0);
+                            loyaltyJson = ir.IsDBNull(1) ? null : ir.GetString(1);
+                            loyaltyAwarded = ir.GetInt32(2);
+                        }
+                    }
+
+                    bool shouldEnqueueLoyalty = newStatus == "Paid" && loyaltyAwarded == 0 && !string.IsNullOrWhiteSpace(loyaltyJson);
+                    using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status, loyaltyAwarded = @la WHERE id = @debtId", connection, transaction))
                     {
                         cmd.Parameters.AddWithValue("@rem", newRem);
                         cmd.Parameters.AddWithValue("@status", newStatus);
+                        cmd.Parameters.AddWithValue("@la", shouldEnqueueLoyalty ? 1 : loyaltyAwarded);
                         cmd.Parameters.AddWithValue("@debtId", debtId.Value);
                         cmd.ExecuteNonQuery();
                     }
@@ -3855,17 +3897,29 @@ namespace DoubleShoter.DataAccess
                         allocCmd.Parameters.AddWithValue("@amt", amount);
                         allocCmd.ExecuteNonQuery();
                     }
+
+                    if (shouldEnqueueLoyalty)
+                    {
+                        EnqueueDeferredDebtLoyaltyInternal(connection, transaction, debtId.Value, debtOrderId, loyaltyJson!);
+                    }
                 }
                 else
                 {
                     double remainingPayment = amount;
-                    var unpaidDebts = new List<(int Id, double Remaining)>();
-                    using (var cmd = new SqliteCommand("SELECT id, remainingAmount FROM debts WHERE debtorId = @debtorId AND status = 'Pending' ORDER BY createdAt ASC, id ASC", connection, transaction))
+                    var unpaidDebts = new List<(int Id, double Remaining, long OrderId, string? LoyaltyJson, int LoyaltyAwarded)>();
+                    using (var cmd = new SqliteCommand("SELECT id, remainingAmount, COALESCE(orderId, 0), loyaltyJson, COALESCE(loyaltyAwarded, 0) FROM debts WHERE debtorId = @debtorId AND status = 'Pending' ORDER BY createdAt ASC, id ASC", connection, transaction))
                     {
                         cmd.Parameters.AddWithValue("@debtorId", debtorId);
                         using var reader = cmd.ExecuteReader();
                         while (reader.Read())
-                            unpaidDebts.Add((reader.GetInt32(0), reader.GetDouble(1)));
+                        {
+                            unpaidDebts.Add((
+                                reader.GetInt32(0),
+                                reader.GetDouble(1),
+                                reader.GetInt64(2),
+                                reader.IsDBNull(3) ? null : reader.GetString(3),
+                                reader.GetInt32(4)));
+                        }
                     }
 
                     foreach (var debt in unpaidDebts)
@@ -3876,11 +3930,13 @@ namespace DoubleShoter.DataAccess
                         double newRem = Math.Round(Math.Max(0, debt.Remaining - payAmount), 2);
                         if (newRem <= 0.01) newRem = 0.0;
                         string newStatus = newRem <= 0.0 ? "Paid" : "Pending";
+                        bool shouldEnqueueLoyalty = newStatus == "Paid" && debt.LoyaltyAwarded == 0 && !string.IsNullOrWhiteSpace(debt.LoyaltyJson);
 
-                        using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status WHERE id = @debtId", connection, transaction))
+                        using (var cmd = new SqliteCommand("UPDATE debts SET remainingAmount = @rem, status = @status, loyaltyAwarded = @la WHERE id = @debtId", connection, transaction))
                         {
                             cmd.Parameters.AddWithValue("@rem", newRem);
                             cmd.Parameters.AddWithValue("@status", newStatus);
+                            cmd.Parameters.AddWithValue("@la", shouldEnqueueLoyalty ? 1 : debt.LoyaltyAwarded);
                             cmd.Parameters.AddWithValue("@debtId", debt.Id);
                             cmd.ExecuteNonQuery();
                         }
@@ -3891,6 +3947,11 @@ namespace DoubleShoter.DataAccess
                             allocCmd.Parameters.AddWithValue("@did", debt.Id);
                             allocCmd.Parameters.AddWithValue("@amt", payAmount);
                             allocCmd.ExecuteNonQuery();
+                        }
+
+                        if (shouldEnqueueLoyalty)
+                        {
+                            EnqueueDeferredDebtLoyaltyInternal(connection, transaction, debt.Id, debt.OrderId, debt.LoyaltyJson!);
                         }
 
                         remainingPayment = Math.Round(remainingPayment - payAmount, 2);
@@ -4416,6 +4477,166 @@ namespace DoubleShoter.DataAccess
             {
                 System.Diagnostics.Debug.WriteLine($"Failed to archive old data: {ex.Message}");
             }
+        }
+        #endregion
+
+        #region Durable Loyalty Queue & App Meta Helpers
+        private static void EnqueueDeferredDebtLoyaltyInternal(SqliteConnection conn, SqliteTransaction tx, long debtId, long debtOrderId, string loyaltyJson)
+        {
+            List<DeferredDebtLoyaltyEntry>? entries = null;
+            try
+            {
+                entries = JsonSerializer.Deserialize<List<DeferredDebtLoyaltyEntry>>(loyaltyJson);
+            }
+            catch { }
+
+            if (entries == null || entries.Count == 0) return;
+
+            foreach (var entry in entries)
+            {
+                if (entry == null || entry.CustomerId <= 0 || entry.ShareTotal <= 0) continue;
+                var (itemsSnap, itemsSummary) = Services.LoyaltyService.BuildOrderItemsSnapshot(entry.Items);
+                var rec = new PendingLoyaltyAwardRecord
+                {
+                    IdempotencyKey = $"debtpaid_{debtId}_cust_{entry.CustomerId}",
+                    CustomerId = entry.CustomerId,
+                    CustomerName = entry.FullName ?? string.Empty,
+                    OrderTotal = Math.Round(Math.Max(0, entry.ShareTotal), 2),
+                    OrderId = debtOrderId,
+                    TableNumber = entry.TableNumber,
+                    CashierName = "سداد دين",
+                    RedeemedRewardId = null,
+                    ItemsJson = JsonSerializer.Serialize(itemsSnap),
+                    ItemsSummary = itemsSummary,
+                    ScannedAtIso = string.IsNullOrWhiteSpace(entry.ScannedAtIso)
+                        ? DateTimeOffset.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                        : entry.ScannedAtIso,
+                    VisitNote = debtOrderId > 0 ? $"سداد فاتورة دين #{debtOrderId}" : "سداد فاتورة دين",
+                    RedeemOnly = false
+                };
+                EnqueuePendingLoyaltyAward(rec, conn, tx);
+            }
+        }
+
+        public static void EnqueuePendingLoyaltyAward(PendingLoyaltyAwardRecord rec, SqliteConnection? existingConn = null, SqliteTransaction? existingTx = null)
+        {
+            if (rec == null || string.IsNullOrWhiteSpace(rec.IdempotencyKey) || rec.CustomerId <= 0) return;
+
+            bool ownsConn = existingConn == null;
+            var conn = existingConn ?? OpenConnection();
+            try
+            {
+                using var cmd = new SqliteCommand(@"
+                    INSERT OR IGNORE INTO pending_loyalty_awards
+                        (idempotencyKey, customerId, customerName, orderTotal, orderId, tableNumber, cashierName,
+                         redeemedRewardId, itemsJson, itemsSummary, scannedAtIso, visitNote, redeemOnly, attempts, createdAt)
+                    VALUES
+                        (@idem, @cid, @cname, @total, @oid, @tnum, @cashier,
+                         @rid, @itemsJson, @itemsSummary, @scannedAt, @visitNote, @redeemOnly, 0, @createdAt);", conn, existingTx);
+                cmd.Parameters.AddWithValue("@idem", rec.IdempotencyKey.Trim());
+                cmd.Parameters.AddWithValue("@cid", rec.CustomerId);
+                cmd.Parameters.AddWithValue("@cname", rec.CustomerName ?? string.Empty);
+                cmd.Parameters.AddWithValue("@total", Math.Round(Math.Max(0, rec.OrderTotal), 2));
+                cmd.Parameters.AddWithValue("@oid", rec.OrderId);
+                cmd.Parameters.AddWithValue("@tnum", rec.TableNumber);
+                cmd.Parameters.AddWithValue("@cashier", string.IsNullOrWhiteSpace(rec.CashierName) ? "كاشير" : rec.CashierName);
+                cmd.Parameters.AddWithValue("@rid", (object?)rec.RedeemedRewardId ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@itemsJson", string.IsNullOrWhiteSpace(rec.ItemsJson) ? "[]" : rec.ItemsJson);
+                cmd.Parameters.AddWithValue("@itemsSummary", rec.ItemsSummary ?? string.Empty);
+                cmd.Parameters.AddWithValue("@scannedAt", string.IsNullOrWhiteSpace(rec.ScannedAtIso)
+                    ? DateTimeOffset.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                    : rec.ScannedAtIso);
+                cmd.Parameters.AddWithValue("@visitNote", (object?)rec.VisitNote ?? DBNull.Value);
+                cmd.Parameters.AddWithValue("@redeemOnly", rec.RedeemOnly ? 1 : 0);
+                cmd.Parameters.AddWithValue("@createdAt", DateTimeOffset.UtcNow.ToString("o", System.Globalization.CultureInfo.InvariantCulture));
+                cmd.ExecuteNonQuery();
+            }
+            finally
+            {
+                if (ownsConn) conn.Dispose();
+            }
+        }
+
+        public static List<PendingLoyaltyAwardRecord> GetPendingLoyaltyAwards(int limit = 50)
+        {
+            var list = new List<PendingLoyaltyAwardRecord>();
+            using var conn = OpenConnection();
+            using var cmd = new SqliteCommand(@"
+                SELECT id, idempotencyKey, customerId, customerName, orderTotal, orderId, tableNumber, cashierName,
+                       redeemedRewardId, itemsJson, itemsSummary, scannedAtIso, visitNote, redeemOnly, attempts
+                FROM pending_loyalty_awards
+                ORDER BY id ASC
+                LIMIT @lim;", conn);
+            cmd.Parameters.AddWithValue("@lim", Math.Clamp(limit, 1, 200));
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                list.Add(new PendingLoyaltyAwardRecord
+                {
+                    Id = r.GetInt64(0),
+                    IdempotencyKey = r.GetString(1),
+                    CustomerId = r.GetInt64(2),
+                    CustomerName = r.IsDBNull(3) ? string.Empty : r.GetString(3),
+                    OrderTotal = r.GetDouble(4),
+                    OrderId = r.GetInt64(5),
+                    TableNumber = r.GetInt32(6),
+                    CashierName = r.IsDBNull(7) ? "كاشير" : r.GetString(7),
+                    RedeemedRewardId = r.IsDBNull(8) ? null : r.GetInt64(8),
+                    ItemsJson = r.IsDBNull(9) ? "[]" : r.GetString(9),
+                    ItemsSummary = r.IsDBNull(10) ? string.Empty : r.GetString(10),
+                    ScannedAtIso = r.IsDBNull(11) ? string.Empty : r.GetString(11),
+                    VisitNote = r.IsDBNull(12) ? null : r.GetString(12),
+                    RedeemOnly = r.GetInt32(13) != 0,
+                    Attempts = r.GetInt32(14)
+                });
+            }
+            return list;
+        }
+
+        public static void DeletePendingLoyaltyAward(long id)
+        {
+            using var conn = OpenConnection();
+            using var cmd = new SqliteCommand("DELETE FROM pending_loyalty_awards WHERE id = @id;", conn);
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.ExecuteNonQuery();
+        }
+
+        public static void RecordPendingLoyaltyAwardFailure(long id, string? error)
+        {
+            using var conn = OpenConnection();
+            using var cmd = new SqliteCommand("UPDATE pending_loyalty_awards SET attempts = attempts + 1, lastError = @err WHERE id = @id;", conn);
+            cmd.Parameters.AddWithValue("@err", (object?)(error?.Length > 400 ? error[..400] : error) ?? DBNull.Value);
+            cmd.Parameters.AddWithValue("@id", id);
+            cmd.ExecuteNonQuery();
+        }
+
+        public static string? GetAppMetaValue(string key)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return null;
+            using var conn = OpenConnection();
+            using var cmd = new SqliteCommand("SELECT value FROM app_meta WHERE key = @k LIMIT 1;", conn);
+            cmd.Parameters.AddWithValue("@k", key.Trim());
+            return cmd.ExecuteScalar()?.ToString();
+        }
+
+        public static void SetAppMetaValue(string key, string value)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return;
+            using var conn = OpenConnection();
+            SetMetaInternal(conn, null, key.Trim(), value ?? string.Empty);
+        }
+
+        public static HashSet<int> GetActiveOrderIds()
+        {
+            var ids = new HashSet<int>();
+            using var conn = OpenConnection();
+            using var cmd = new SqliteCommand("SELECT id FROM orders WHERE status = 'Active';", conn);
+            using var r = cmd.ExecuteReader();
+            while (r.Read())
+            {
+                ids.Add(r.GetInt32(0));
+            }
+            return ids;
         }
         #endregion
 

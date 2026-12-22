@@ -511,12 +511,13 @@ namespace DoubleShoter.ViewModels
         private async System.Threading.Tasks.Task DetachSingleLoyaltyCustomer(OrderLoyaltyAttachment? attachment)
         {
             if (ActiveOrder == null || attachment == null) return;
+            double manualBaseline = OrderLoyaltyRegistry.GetManualDiscountBaseline(ActiveOrder.Id);
             if (OrderLoyaltyRegistry.DetachCustomer(ActiveOrder.Id, attachment.Customer.Id))
             {
                 if (!OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
                 {
-                    // Restore manual baseline cleanly when last card is detached
-                    ActiveOrderDiscount = 0;
+                    // Restore manual cashier discount baseline cleanly when last card is detached
+                    ActiveOrderDiscount = manualBaseline;
                 }
                 CalculateTotal();
                 await SaveActiveOrder();
@@ -1309,7 +1310,10 @@ namespace DoubleShoter.ViewModels
             if (freshOrder == null) return;
 
             var tableAttachments = OrderLoyaltyRegistry.GetAttachments(freshOrder.Id);
-            var dialog = new DoubleShoter.Views.SplitBillDialog(currentTableSnapshot, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1, tableAttachments);
+            double manualBaseline = tableAttachments.Count > 0
+                ? OrderLoyaltyRegistry.GetManualDiscountBaseline(freshOrder.Id)
+                : freshOrder.Discount;
+            var dialog = new DoubleShoter.Views.SplitBillDialog(currentTableSnapshot, freshOrder, _mainViewModel.CurrentUser?.Id ?? 1, tableAttachments, manualBaseline);
             dialog.Owner = Application.Current.MainWindow;
             if (dialog.ShowDialog() == true)
             {
@@ -1326,6 +1330,10 @@ namespace DoubleShoter.ViewModels
                 {
                     OrderLoyaltyRegistry.DetachAll(freshOrder.Id);
                 }
+                else
+                {
+                    OrderLoyaltyRegistry.SetManualDiscountBaseline(freshOrder.Id, dialog.RemainingManualBaseline);
+                }
 
                 if (currentTableSnapshot.IsTakeaway)
                 {
@@ -1335,12 +1343,13 @@ namespace DoubleShoter.ViewModels
                     if (remainingOrder != null)
                     {
                         await OpenTakeaway(remainingOrder);
-                        if (OrderLoyaltyRegistry.HasAttachments(remainingOrder.Id))
+                        if (!OrderLoyaltyRegistry.HasAttachments(remainingOrder.Id))
                         {
-                            CalculateTotal();
-                            await SaveActiveOrder();
-                            SyncLoyaltyBannerForActiveOrder();
+                            ActiveOrderDiscount = dialog.RemainingManualBaseline;
                         }
+                        CalculateTotal();
+                        await SaveActiveOrder();
+                        SyncLoyaltyBannerForActiveOrder();
                     }
                     else
                     {
@@ -1356,8 +1365,12 @@ namespace DoubleShoter.ViewModels
                     if (updatedTable != null && updatedTable.Status == "Occupied")
                     {
                         await SelectTable(updatedTable);
-                        if (ActiveOrder != null && OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                        if (ActiveOrder != null)
                         {
+                            if (!OrderLoyaltyRegistry.HasAttachments(ActiveOrder.Id))
+                            {
+                                ActiveOrderDiscount = dialog.RemainingManualBaseline;
+                            }
                             CalculateTotal();
                             await SaveActiveOrder();
                             SyncLoyaltyBannerForActiveOrder();
@@ -1711,66 +1724,133 @@ namespace DoubleShoter.ViewModels
                 var notesSnapshot = ActiveOrderNotes;
                 var itemsSnapshot = ActiveOrderItems.ToList();
 
-                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CloseTableAndPay(tableId, orderId, paymentMethod, userId, debtorId, debtNotes));
+                // Detach attached ROMA Club customer cards & prepare deferred debt payload if paying on Debt!
+                var attachedCards = OrderLoyaltyRegistry.DetachAll(orderId);
+                int loyaltyTableNum = isTakeaway ? 0 : tableNumber;
+                var purchasedOrderItems = itemsSnapshot.Select(i => new OrderItem
+                {
+                    ProductId = i.ProductId,
+                    NameAr = i.NameAr,
+                    Price = i.BasePrice,
+                    Quantity = i.Quantity,
+                    Modifiers = i.Modifiers,
+                    SelectedSize = i.SelectedSize,
+                    Note = i.Note
+                }).ToList();
+
+                double sharePerCard = attachedCards.Count > 0
+                    ? OrderLoyaltyRegistry.CalculateEqualSharePerCustomer(total, attachedCards.Count)
+                    : 0;
+                bool isDebtCheckout = string.Equals(paymentMethod, "Debt", StringComparison.OrdinalIgnoreCase);
+
+                string? deferredDebtLoyaltyJson = null;
+                if (isDebtCheckout && attachedCards.Count > 0)
+                {
+                    var deferredEntries = attachedCards.Select(att => new DeferredDebtLoyaltyEntry
+                    {
+                        CustomerId = att.Customer.Id,
+                        FullName = att.Customer.FullName,
+                        CardCode = att.Customer.CardCode,
+                        ShareTotal = sharePerCard,
+                        TableNumber = loyaltyTableNum,
+                        Items = purchasedOrderItems,
+                        ScannedAtIso = att.ScannedAt.ToUniversalTime().ToString("o", System.Globalization.CultureInfo.InvariantCulture)
+                    }).ToList();
+                    deferredDebtLoyaltyJson = JsonSerializer.Serialize(deferredEntries);
+                }
+
+                await System.Threading.Tasks.Task.Run(() => DatabaseHelper.CloseTableAndPay(tableId, orderId, paymentMethod, userId, debtorId, debtNotes, deferredDebtLoyaltyJson));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "دفع وإنهاء طلب", $"دفع وإغلاق {tableDesc} بمبلغ {total:F2} ₪ باستخدام {methodAr}" + (paymentMethod == "Debt" ? $" (على حساب الزبون: {debtorName})" : "")));
 
-                // Award ROMA Club Loyalty points/stamps, log purchased items & attendance time, and redeem gifts
-                var attachedCards = OrderLoyaltyRegistry.DetachAll(orderId);
                 if (attachedCards.Count > 0)
                 {
-                    int loyaltyTableNum = isTakeaway ? 0 : tableNumber;
-                    var purchasedOrderItems = itemsSnapshot.Select(i => new OrderItem
+                    if (isDebtCheckout)
                     {
-                        ProductId = i.ProductId,
-                        NameAr = i.NameAr,
-                        Price = i.BasePrice,
-                        Quantity = i.Quantity,
-                        Modifiers = i.Modifiers,
-                        SelectedSize = i.SelectedSize,
-                        Note = i.Note
-                    }).ToList();
-
-                    double sharePerCard = OrderLoyaltyRegistry.CalculateEqualSharePerCustomer(total, attachedCards.Count);
-                    string? sharedVisitNote = attachedCards.Count > 1
-                        ? (isTakeaway
-                            ? $"طلب سفري مشترك #{orderId} ({attachedCards.Count} كروت)"
-                            : $"فاتورة مشتركة طاولة #{loyaltyTableNum} ({attachedCards.Count} كروت)")
-                        : null;
-
-                    _ = System.Threading.Tasks.Task.Run(async () =>
-                    {
-                        foreach (var loyaltyAtt in attachedCards)
+                        // User rule: Debt orders do NOT earn points until the debt invoice is paid off in full!
+                        // However, any free gift/reward used right now IS redeemed immediately so it cannot be reused.
+                        var cardsWithRewards = attachedCards.Where(a => a.SelectedReward != null).ToList();
+                        if (cardsWithRewards.Count > 0)
                         {
-                            try
+                            _ = System.Threading.Tasks.Task.Run(async () =>
                             {
-                                var awardRes = await DoubleShoter.Services.LoyaltyService.Instance.AwardLoyaltyForOrderAsync(
-                                    loyaltyAtt.Customer.Id,
-                                    sharePerCard,
-                                    orderId,
-                                    loyaltyTableNum,
-                                    cashierUsername,
-                                    loyaltyAtt.SelectedReward?.Id,
-                                    purchasedOrderItems,
-                                    loyaltyAtt.ScannedAt,
-                                    sharedVisitNote);
-
-                                if (awardRes.Ok)
+                                foreach (var loyaltyAtt in cardsWithRewards)
                                 {
-                                    Application.Current?.Dispatcher.BeginInvoke(() =>
+                                    await DoubleShoter.Services.LoyaltyService.Instance.EnqueueAndProcessOrderAwardAsync(
+                                        $"debtredeem_{orderId}_cust_{loyaltyAtt.Customer.Id}",
+                                        loyaltyAtt.Customer.Id,
+                                        loyaltyAtt.Customer.FullName,
+                                        0,
+                                        orderId,
+                                        loyaltyTableNum,
+                                        cashierUsername,
+                                        loyaltyAtt.SelectedReward!.Id,
+                                        purchasedOrderItems,
+                                        loyaltyAtt.ScannedAt,
+                                        "استخدام هدية على فاتورة دين",
+                                        redeemOnly: true);
+                                }
+                            });
+                        }
+
+                        ToastManager.ShowInfo(
+                            "تم تسجيل الفاتورة كدين — ستُضاف نقاط ROMA Club للزبون تلقائياً فور سداد هذه الفاتورة بالكامل.",
+                            "ROMA Club");
+                    }
+                    else
+                    {
+                        string? sharedVisitNote = attachedCards.Count > 1
+                            ? (isTakeaway
+                                ? $"طلب سفري مشترك #{orderId} ({attachedCards.Count} كروت)"
+                                : $"فاتورة مشتركة طاولة #{loyaltyTableNum} ({attachedCards.Count} كروت)")
+                            : null;
+
+                        _ = System.Threading.Tasks.Task.Run(async () =>
+                        {
+                            foreach (var loyaltyAtt in attachedCards)
+                            {
+                                try
+                                {
+                                    var awardRes = await DoubleShoter.Services.LoyaltyService.Instance.EnqueueAndProcessOrderAwardAsync(
+                                        $"ord_{orderId}_cust_{loyaltyAtt.Customer.Id}",
+                                        loyaltyAtt.Customer.Id,
+                                        loyaltyAtt.Customer.FullName,
+                                        sharePerCard,
+                                        orderId,
+                                        loyaltyTableNum,
+                                        cashierUsername,
+                                        loyaltyAtt.SelectedReward?.Id,
+                                        purchasedOrderItems,
+                                        loyaltyAtt.ScannedAt,
+                                        sharedVisitNote,
+                                        redeemOnly: false);
+
+                                    if (awardRes.Ok)
                                     {
-                                        string msg = awardRes.UnlockedCount > 0
-                                            ? $"مبروك! فتح الزبون {loyaltyAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
-                                            : $"تم تحديث كرت {loyaltyAtt.Customer.FullName} (نقاط: {awardRes.NewPoints} | أختام: {awardRes.NewStamps}) وتسجيل أصناف طلبه.";
-                                        ToastManager.ShowSuccess(msg, "ROMA Club");
-                                    });
+                                        Application.Current?.Dispatcher.BeginInvoke(() =>
+                                        {
+                                            string msg = awardRes.UnlockedCount > 0
+                                                ? $"مبروك! فتح الزبون {loyaltyAtt.Customer.FullName} هدية جديدة: {awardRes.UnlockedTitle}"
+                                                : $"تم تحديث كرت {loyaltyAtt.Customer.FullName} (نقاط: {awardRes.NewPoints} | أختام: {awardRes.NewStamps}) وتسجيل أصناف طلبه.";
+                                            ToastManager.ShowSuccess(msg, "ROMA Club");
+                                        });
+                                    }
+                                    else
+                                    {
+                                        Application.Current?.Dispatcher.BeginInvoke(() =>
+                                        {
+                                            ToastManager.ShowWarning(
+                                                $"تعذر الاتصال لحظياً — تم حفظ نقاط ({loyaltyAtt.Customer.FullName}) محلياً وستُرفع للسحابة تلقائياً عند عودة الإنترنت.",
+                                                "ROMA Club");
+                                        });
+                                    }
+                                }
+                                catch (Exception exLoyalty)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"Loyalty award failed for customer {loyaltyAtt.Customer.Id}: {exLoyalty.Message}");
                                 }
                             }
-                            catch (Exception exLoyalty)
-                            {
-                                System.Diagnostics.Debug.WriteLine($"Loyalty award failed for customer {loyaltyAtt.Customer.Id}: {exLoyalty.Message}");
-                            }
-                        }
-                    });
+                        });
+                    }
                 }
 
                 if (isTakeaway)
@@ -2356,6 +2436,8 @@ namespace DoubleShoter.ViewModels
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.RecordDebtPayment(debtorId, null, amount, paymentMethod, notes, activeShiftId));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "سداد دين عام", $"سداد مبلغ {amount:F2} ₪ كـ {paymentMethod} للحساب العام للمدين '{debtorName}'"));
 
+                TriggerPendingDebtLoyaltyFlush();
+
                 // Reload selected debtor details and debtor list
                 await LoadDebtorsList(debtorId);
                 
@@ -2431,6 +2513,8 @@ namespace DoubleShoter.ViewModels
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.RecordDebtPayment(debtorId, debtId, amount, paymentMethod, notes, activeShiftId));
                 await System.Threading.Tasks.Task.Run(() => DatabaseHelper.LogAction(userId, cashierUsername, "سداد دين محدد", $"سداد دين محدد للطلب #{orderId} بقيمة {amount:F2} ₪ كـ {paymentMethod} للمدين '{debtorName}'"));
 
+                TriggerPendingDebtLoyaltyFlush();
+
                 // Reload selected debtor details and debtor list
                 await LoadDebtorsList(debtorId);
 
@@ -2440,6 +2524,26 @@ namespace DoubleShoter.ViewModels
             {
                 MessageBox.Show($"خطأ أثناء تسجيل الدفعة: {ex.Message}");
             }
+        }
+
+        private static void TriggerPendingDebtLoyaltyFlush()
+        {
+            _ = System.Threading.Tasks.Task.Run(async () =>
+            {
+                try
+                {
+                    if (DatabaseHelper.GetPendingLoyaltyAwards(1).Count == 0) return;
+                    int awarded = await DoubleShoter.Services.LoyaltyService.Instance.ProcessPendingAwardsQueueAsync();
+                    if (awarded > 0)
+                    {
+                        Application.Current?.Dispatcher.BeginInvoke(() =>
+                            ToastManager.ShowSuccess(
+                                $"تم منح نقاط ROMA Club المستحقة تلقائياً لـ {awarded} فاتورة دين بعد سدادها بالكامل!",
+                                "ROMA Club"));
+                    }
+                }
+                catch { }
+            });
         }
 
         [RelayCommand]

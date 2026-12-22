@@ -37,6 +37,7 @@ namespace DoubleShoter.Services
         private readonly ConcurrentDictionary<string, LoyaltyCustomer> _cacheByCardCode = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<string, LoyaltyCustomer> _cacheByPhone = new(StringComparer.OrdinalIgnoreCase);
         private readonly ConcurrentDictionary<long, List<CustomerReward>> _cacheRewardsByCustomerId = new();
+        private readonly SemaphoreSlim _queueFlushLock = new(1, 1);
         private volatile LoyaltySettings _cachedSettings = new();
 
         private LoyaltyService()
@@ -808,6 +809,8 @@ namespace DoubleShoter.Services
             IEnumerable<OrderItem>? purchasedItems = null,
             DateTimeOffset? scannedAt = null,
             string? visitNote = null,
+            string? idempotencyKey = null,
+            bool redeemOnly = false,
             CancellationToken ct = default)
         {
             if (!IsConfigured())
@@ -829,7 +832,9 @@ namespace DoubleShoter.Services
                 items_json = itemsSnapshot,
                 items_summary = itemsSummary,
                 scanned_at = (scannedAt ?? DateTimeOffset.UtcNow).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture),
-                visit_note = string.IsNullOrWhiteSpace(visitNote) ? null : visitNote.Trim()
+                visit_note = string.IsNullOrWhiteSpace(visitNote) ? null : visitNote.Trim(),
+                idempotency_key = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim(),
+                redeem_only = redeemOnly
             }, ct).ConfigureAwait(false);
 
             if (doc == null)
@@ -845,18 +850,30 @@ namespace DoubleShoter.Services
                 return new LoyaltyOrderAwardResult(false, 0, 0, 0, 0, "Bronze", 0, null, null, null, null, err);
             }
 
+            bool isDuplicate = r.TryGetProperty("duplicate", out var dup) && dup.ValueKind == JsonValueKind.True;
+            bool isRedeemOnly = r.TryGetProperty("redeem_only", out var rop) && rop.ValueKind == JsonValueKind.True;
+
             int newPoints = r.TryGetProperty("new_points", out var np) ? np.GetInt32() : 0;
             int newStamps = r.TryGetProperty("new_stamps", out var ns) ? ns.GetInt32() : 0;
             string tier = r.TryGetProperty("tier", out var tp) ? (tp.GetString() ?? "Bronze") : "Bronze";
 
-            // Refresh cached customer points/stamps immediately so next scan is 100% fresh!
-            foreach (var cached in _cacheByCardCode.Values.Where(c => c.Id == customerId))
+            // Immediately remove redeemed reward from local 0ms cache so it cannot appear available on a quick re-scan!
+            if (redeemedRewardId.HasValue && _cacheRewardsByCustomerId.TryGetValue(customerId, out var cachedRewards))
             {
-                cached.Points = newPoints;
-                cached.Stamps = newStamps;
-                cached.Tier = tier;
-                cached.TotalVisits += 1;
-                cached.TotalSpent = Math.Round(cached.TotalSpent + Math.Max(0, orderTotal), 2);
+                cachedRewards.RemoveAll(rw => rw.Id == redeemedRewardId.Value);
+            }
+
+            // Refresh cached customer points/stamps immediately so next scan is 100% fresh!
+            if (!isDuplicate && !isRedeemOnly)
+            {
+                foreach (var cached in _cacheByCardCode.Values.Where(c => c.Id == customerId))
+                {
+                    cached.Points = newPoints;
+                    cached.Stamps = newStamps;
+                    cached.Tier = tier;
+                    cached.TotalVisits += 1;
+                    cached.TotalSpent = Math.Round(cached.TotalSpent + Math.Max(0, orderTotal), 2);
+                }
             }
 
             return new LoyaltyOrderAwardResult(
@@ -871,6 +888,172 @@ namespace DoubleShoter.Services
                 RedeemedTitle: r.TryGetProperty("redeemed_title", out var rt) && rt.ValueKind == JsonValueKind.String ? rt.GetString() : null,
                 NotificationTitle: r.TryGetProperty("notification_title", out var ntp) ? ntp.GetString() : null,
                 NotificationBody: r.TryGetProperty("notification_body", out var nbp) ? nbp.GetString() : null);
+        }
+
+        /// <summary>
+        /// Persists the loyalty award / gift redemption to SQLite FIRST (never lost if Wi-Fi drops),
+        /// then attempts immediate delivery to roma-pos-api with idempotency protection.
+        /// </summary>
+        public async Task<LoyaltyOrderAwardResult> EnqueueAndProcessOrderAwardAsync(
+            string idempotencyKey,
+            long customerId,
+            string customerName,
+            double orderTotal,
+            long orderId,
+            int tableNumber,
+            string cashierName,
+            long? redeemedRewardId = null,
+            IEnumerable<OrderItem>? purchasedItems = null,
+            DateTimeOffset? scannedAt = null,
+            string? visitNote = null,
+            bool redeemOnly = false,
+            CancellationToken ct = default)
+        {
+            var (itemsSnapshot, itemsSummary) = BuildOrderItemsSnapshot(purchasedItems);
+            string scannedIso = (scannedAt ?? DateTimeOffset.UtcNow).ToUniversalTime().ToString("o", CultureInfo.InvariantCulture);
+
+            var rec = new PendingLoyaltyAwardRecord
+            {
+                IdempotencyKey = idempotencyKey,
+                CustomerId = customerId,
+                CustomerName = customerName ?? string.Empty,
+                OrderTotal = Math.Round(Math.Max(0, orderTotal), 2),
+                OrderId = orderId,
+                TableNumber = tableNumber,
+                CashierName = string.IsNullOrWhiteSpace(cashierName) ? "كاشير" : cashierName.Trim(),
+                RedeemedRewardId = redeemedRewardId,
+                ItemsJson = JsonSerializer.Serialize(itemsSnapshot),
+                ItemsSummary = itemsSummary,
+                ScannedAtIso = scannedIso,
+                VisitNote = visitNote,
+                RedeemOnly = redeemOnly
+            };
+
+            try
+            {
+                DataAccess.DatabaseHelper.EnqueuePendingLoyaltyAward(rec);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"EnqueuePendingLoyaltyAward error: {ex.Message}");
+            }
+
+            if (!IsConfigured())
+            {
+                return new LoyaltyOrderAwardResult(false, 0, 0, 0, 0, "Bronze", 0, null, null, null, null, "محفوظة محلياً بانتظار الاتصال بالسحابة.");
+            }
+
+            var res = await AwardLoyaltyForOrderAsync(
+                customerId,
+                orderTotal,
+                orderId,
+                tableNumber,
+                rec.CashierName,
+                redeemedRewardId,
+                purchasedItems,
+                scannedAt,
+                visitNote,
+                idempotencyKey,
+                redeemOnly,
+                ct).ConfigureAwait(false);
+
+            if (res.Ok)
+            {
+                try
+                {
+                    var matching = DataAccess.DatabaseHelper.GetPendingLoyaltyAwards(100)
+                        .FirstOrDefault(p => string.Equals(p.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
+                    if (matching != null)
+                    {
+                        DataAccess.DatabaseHelper.DeletePendingLoyaltyAward(matching.Id);
+                    }
+                }
+                catch { }
+            }
+
+            return res;
+        }
+
+        /// <summary>
+        /// Flushes any locally queued offline loyalty awards or paid-off debt points to Supabase.
+        /// Uses idempotency keys so retries can never double-award points or double-redeem gifts.
+        /// </summary>
+        public async Task<int> ProcessPendingAwardsQueueAsync(CancellationToken ct = default)
+        {
+            if (!IsConfigured()) return 0;
+            if (!await _queueFlushLock.WaitAsync(0, ct).ConfigureAwait(false)) return 0;
+
+            int processed = 0;
+            try
+            {
+                var pending = DataAccess.DatabaseHelper.GetPendingLoyaltyAwards(50);
+                foreach (var rec in pending)
+                {
+                    if (ct.IsCancellationRequested) break;
+
+                    try
+                    {
+                        List<OrderItem> items = new();
+                        if (!string.IsNullOrWhiteSpace(rec.ItemsJson) && rec.ItemsJson != "[]")
+                        {
+                            var snap = JsonSerializer.Deserialize<List<LoyaltyPurchasedItem>>(rec.ItemsJson, JsonOptions);
+                            if (snap != null)
+                            {
+                                items = snap.Select((s, idx) => new OrderItem
+                                {
+                                    ProductId = idx + 1,
+                                    NameAr = s.Name,
+                                    SelectedSize = s.Size,
+                                    Quantity = s.Quantity,
+                                    Price = s.UnitPrice
+                                }).ToList();
+                            }
+                        }
+
+                        DateTimeOffset? scannedAt = DateTimeOffset.TryParse(
+                            rec.ScannedAtIso,
+                            CultureInfo.InvariantCulture,
+                            DateTimeStyles.RoundtripKind,
+                            out var dt) ? dt : null;
+
+                        var res = await AwardLoyaltyForOrderAsync(
+                            rec.CustomerId,
+                            rec.OrderTotal,
+                            rec.OrderId,
+                            rec.TableNumber,
+                            rec.CashierName,
+                            rec.RedeemedRewardId,
+                            items,
+                            scannedAt,
+                            rec.VisitNote,
+                            rec.IdempotencyKey,
+                            rec.RedeemOnly,
+                            ct).ConfigureAwait(false);
+
+                        if (res.Ok)
+                        {
+                            DataAccess.DatabaseHelper.DeletePendingLoyaltyAward(rec.Id);
+                            if (!rec.RedeemOnly) processed++;
+                        }
+                        else
+                        {
+                            DataAccess.DatabaseHelper.RecordPendingLoyaltyAwardFailure(rec.Id, res.ErrorMessage);
+                            break; // Stop burst if gateway temporarily unreachable
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        DataAccess.DatabaseHelper.RecordPendingLoyaltyAwardFailure(rec.Id, ex.Message);
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                _queueFlushLock.Release();
+            }
+
+            return processed;
         }
 
         public async Task<(bool Ok, int PushSent, string Message)> SendNotificationAsync(

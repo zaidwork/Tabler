@@ -278,8 +278,13 @@ ALTER TABLE public.roma_loyalty_transactions
     ADD COLUMN IF NOT EXISTS items_summary TEXT NOT NULL DEFAULT '';
 ALTER TABLE public.roma_loyalty_transactions
     ADD COLUMN IF NOT EXISTS scanned_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+ALTER TABLE public.roma_loyalty_transactions
+    ADD COLUMN IF NOT EXISTS idempotency_key TEXT NULL;
 
 -- Indexes for fast lookup, barcode scan, CRM search, and batch push delivery
+CREATE UNIQUE INDEX IF NOT EXISTS idx_roma_loyalty_tx_idempotency
+    ON public.roma_loyalty_transactions(idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_roma_customers_card_code ON public.roma_customers(card_code);
 CREATE INDEX IF NOT EXISTS idx_roma_customers_phone ON public.roma_customers(phone);
 CREATE INDEX IF NOT EXISTS idx_roma_customers_last_visit ON public.roma_customers(last_visit_at DESC);
@@ -379,8 +384,12 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'error', 'INVALID_NAME', 'message', 'يرجى إدخال اسم صحيح (حرفان على الأقل).');
     END IF;
 
-    IF LENGTH(v_phone) < 8 OR LENGTH(v_phone) > 15 THEN
+    IF LENGTH(v_phone) < 8 OR LENGTH(v_phone) > 15 OR v_phone !~ '^0[0-9]{8,14}$' OR v_phone ~ '^0(\d)\1{7,}$' THEN
         RETURN jsonb_build_object('ok', false, 'error', 'INVALID_PHONE', 'message', 'يرجى إدخال رقم هاتف صحيح.');
+    END IF;
+
+    IF (SELECT COUNT(*) FROM public.roma_customers WHERE created_at > NOW() - INTERVAL '1 minute') >= 25 THEN
+        RETURN jsonb_build_object('ok', false, 'error', 'RATE_LIMITED', 'message', 'يرجى الانتظار لحظات ثم المحاولة مجدداً.');
     END IF;
 
     IF p_password IS NULL OR LENGTH(p_password) < 4 OR LENGTH(p_password) > 72 THEN
@@ -441,8 +450,9 @@ SET search_path = ''
 AS $$
 DECLARE
     v_phone TEXT;
-    v_key TEXT;
-    v_attempt RECORD;
+    v_phone_key TEXT;
+    v_client_key TEXT;
+    v_locked_until TIMESTAMPTZ;
     v_customer_id BIGINT;
     v_hash TEXT;
     v_raw_token TEXT;
@@ -450,15 +460,22 @@ DECLARE
     v_customer JSONB;
 BEGIN
     v_phone := public.roma_normalize_phone(p_phone);
-    v_key := LEFT(COALESCE(NULLIF(TRIM(p_client_key), ''), v_phone, 'default'), 80);
+    v_phone_key := 'phone:' || COALESCE(NULLIF(v_phone, ''), 'empty');
+    v_client_key := 'client:' || LEFT(COALESCE(NULLIF(TRIM(p_client_key), ''), v_phone, 'default'), 70);
 
-    SELECT * INTO v_attempt FROM public.roma_customer_login_attempts WHERE client_key = v_key;
-    IF FOUND AND v_attempt.locked_until IS NOT NULL AND v_attempt.locked_until > NOW() THEN
+    -- Dual lockout: prevents brute-force by rotating p_client_key on the same phone number!
+    SELECT MAX(locked_until) INTO v_locked_until
+    FROM public.roma_customer_login_attempts
+    WHERE client_key IN (v_phone_key, v_client_key)
+      AND locked_until IS NOT NULL
+      AND locked_until > NOW();
+
+    IF v_locked_until IS NOT NULL THEN
         RETURN jsonb_build_object(
             'ok', false,
             'error', 'LOCKED',
-            'retry_after', EXTRACT(EPOCH FROM (v_attempt.locked_until - NOW()))::INT,
-            'message', 'تم تقييد المحاولات مؤقتاً لحماية حسابك. حاول مجدداً بعد دقيقة.'
+            'retry_after', GREATEST(1, EXTRACT(EPOCH FROM (v_locked_until - NOW()))::INT),
+            'message', 'تم تقييد المحاولات مؤقتاً لحماية حسابك. حاول مجدداً بعد قليل.'
         );
     END IF;
 
@@ -469,7 +486,7 @@ BEGIN
     LIMIT 1;
 
     IF v_customer_id IS NOT NULL AND p_password IS NOT NULL AND v_hash = extensions.crypt(p_password, v_hash) THEN
-        DELETE FROM public.roma_customer_login_attempts WHERE client_key = v_key;
+        DELETE FROM public.roma_customer_login_attempts WHERE client_key IN (v_phone_key, v_client_key);
         DELETE FROM public.roma_customer_sessions WHERE expires_at < NOW();
 
         v_raw_token := encode(extensions.gen_random_bytes(32), 'hex');
@@ -482,15 +499,32 @@ BEGIN
         RETURN jsonb_build_object('ok', true, 'token', v_raw_token, 'customer', v_customer);
     END IF;
 
+    -- Progressive lockout on BOTH phone key and client key
     INSERT INTO public.roma_customer_login_attempts (client_key, failed_count, locked_until, updated_at)
-    VALUES (v_key, 1, NULL, NOW())
+    VALUES (v_phone_key, 1, NULL, NOW())
     ON CONFLICT (client_key) DO UPDATE
     SET failed_count = public.roma_customer_login_attempts.failed_count + 1,
         locked_until = CASE
+            WHEN public.roma_customer_login_attempts.failed_count + 1 >= 15 THEN NOW() + INTERVAL '15 minutes'
+            WHEN public.roma_customer_login_attempts.failed_count + 1 >= 10 THEN NOW() + INTERVAL '5 minutes'
             WHEN public.roma_customer_login_attempts.failed_count + 1 >= 5 THEN NOW() + INTERVAL '60 seconds'
             ELSE NULL
         END,
         updated_at = NOW();
+
+    IF v_client_key <> v_phone_key THEN
+        INSERT INTO public.roma_customer_login_attempts (client_key, failed_count, locked_until, updated_at)
+        VALUES (v_client_key, 1, NULL, NOW())
+        ON CONFLICT (client_key) DO UPDATE
+        SET failed_count = public.roma_customer_login_attempts.failed_count + 1,
+            locked_until = CASE
+                WHEN public.roma_customer_login_attempts.failed_count + 1 >= 15 THEN NOW() + INTERVAL '15 minutes'
+                WHEN public.roma_customer_login_attempts.failed_count + 1 >= 10 THEN NOW() + INTERVAL '5 minutes'
+                WHEN public.roma_customer_login_attempts.failed_count + 1 >= 5 THEN NOW() + INTERVAL '60 seconds'
+                ELSE NULL
+            END,
+            updated_at = NOW();
+    END IF;
 
     RETURN jsonb_build_object('ok', false, 'error', 'INVALID_CREDENTIALS', 'message', 'رقم الهاتف أو كلمة المرور غير صحيحة.');
 END;
@@ -531,6 +565,14 @@ BEGIN
     IF v_customer_id IS NULL THEN
         RETURN jsonb_build_object('ok', false, 'error', 'UNAUTHORIZED');
     END IF;
+
+    -- Auto-expire any stale rewards before returning the portal snapshot
+    UPDATE public.roma_customer_rewards
+    SET status = 'Expired'
+    WHERE customer_id = v_customer_id
+      AND status = 'Available'
+      AND expires_at IS NOT NULL
+      AND expires_at <= NOW();
 
     SELECT to_jsonb(c) INTO v_customer FROM public.roma_customers c WHERE c.id = v_customer_id;
     SELECT to_jsonb(st) INTO v_settings FROM public.roma_loyalty_settings st WHERE st.id = 1;
@@ -713,8 +755,9 @@ BEGIN
 END;
 $$;
 
--- 5H. Atomic Order Award & Reward Redemption RPC (called by POS on payment & split payment!)
+-- 5H. Atomic Order Award & Reward Redemption RPC (called by POS on payment, split payment & paid debt!)
 DROP FUNCTION IF EXISTS public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT);
+DROP FUNCTION IF EXISTS public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT);
 
 CREATE OR REPLACE FUNCTION public.award_loyalty_for_order(
     p_customer_id BIGINT,
@@ -726,7 +769,9 @@ CREATE OR REPLACE FUNCTION public.award_loyalty_for_order(
     p_items_json JSONB DEFAULT '[]'::jsonb,
     p_items_summary TEXT DEFAULT '',
     p_scanned_at TIMESTAMPTZ DEFAULT NULL,
-    p_visit_note TEXT DEFAULT NULL
+    p_visit_note TEXT DEFAULT NULL,
+    p_idempotency_key TEXT DEFAULT NULL,
+    p_redeem_only BOOLEAN DEFAULT FALSE
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -751,6 +796,7 @@ DECLARE
     v_effective_items JSONB := COALESCE(p_items_json, '[]'::jsonb);
     v_effective_summary TEXT := LEFT(COALESCE(TRIM(p_items_summary), ''), 500);
     v_effective_scanned TIMESTAMPTZ := COALESCE(p_scanned_at, NOW());
+    v_idem TEXT := NULLIF(LEFT(TRIM(COALESCE(p_idempotency_key, '')), 120), '');
 BEGIN
     SELECT * INTO v_settings FROM public.roma_loyalty_settings WHERE id = 1;
     IF NOT FOUND THEN
@@ -762,7 +808,23 @@ BEGIN
         RETURN jsonb_build_object('ok', false, 'error', 'CUSTOMER_NOT_FOUND');
     END IF;
 
-    -- 1. Redeem selected reward atomically if supplied
+    -- Idempotency guard: safe retries never double-award points or double-redeem gifts!
+    IF v_idem IS NOT NULL AND EXISTS (
+        SELECT 1 FROM public.roma_loyalty_transactions WHERE idempotency_key = v_idem
+    ) THEN
+        RETURN jsonb_build_object(
+            'ok', true,
+            'duplicate', true,
+            'points_earned', 0,
+            'stamps_earned', 0,
+            'new_points', v_cust.points,
+            'new_stamps', v_cust.stamps,
+            'tier', v_cust.tier,
+            'unlocked_count', 0
+        );
+    END IF;
+
+    -- 1. Redeem selected reward atomically if supplied (strictly enforcing expiration!)
     IF p_redeemed_reward_id IS NOT NULL THEN
         UPDATE public.roma_customer_rewards
         SET status = 'Redeemed',
@@ -771,12 +833,41 @@ BEGIN
         WHERE id = p_redeemed_reward_id
           AND customer_id = p_customer_id
           AND status = 'Available'
+          AND (expires_at IS NULL OR expires_at > NOW())
         RETURNING title INTO v_redeemed_title;
 
         IF v_redeemed_title IS NOT NULL THEN
-            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by)
-            VALUES (p_customer_id, 'RewardRedeemed', COALESCE(p_order_total, 0), p_order_id, p_table_number, v_effective_items, v_effective_summary, v_effective_scanned, 'استخدام مكافأة: ' || v_redeemed_title, COALESCE(p_cashier_name, 'كاشير'));
+            INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by, idempotency_key)
+            VALUES (
+                p_customer_id,
+                'RewardRedeemed',
+                COALESCE(p_order_total, 0),
+                p_order_id,
+                p_table_number,
+                v_effective_items,
+                v_effective_summary,
+                v_effective_scanned,
+                'استخدام مكافأة: ' || v_redeemed_title,
+                COALESCE(p_cashier_name, 'كاشير'),
+                CASE WHEN COALESCE(p_redeem_only, FALSE) THEN v_idem ELSE NULL END
+            );
         END IF;
+    END IF;
+
+    -- Debt checkout mode: redeem any used gift immediately so it cannot be reused,
+    -- but DO NOT grant points/stamps/visits/spend until the debt invoice is paid off in full!
+    IF COALESCE(p_redeem_only, FALSE) THEN
+        RETURN jsonb_build_object(
+            'ok', true,
+            'redeem_only', true,
+            'points_earned', 0,
+            'stamps_earned', 0,
+            'new_points', v_cust.points,
+            'new_stamps', v_cust.stamps,
+            'tier', v_cust.tier,
+            'unlocked_count', 0,
+            'redeemed_title', v_redeemed_title
+        );
     END IF;
 
     -- 2. Calculate earned points and/or stamps from Admin-configured settings
@@ -837,7 +928,7 @@ BEGIN
         CASE WHEN p_table_number > 0 THEN 'فاتورة طاولة #' || p_table_number::TEXT ELSE 'فاتورة طلب سفري' END
     );
 
-    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by)
+    INSERT INTO public.roma_loyalty_transactions (customer_id, tx_type, points_delta, stamps_delta, order_total, order_id, table_number, items_json, items_summary, scanned_at, notes, created_by, idempotency_key)
     VALUES (
         p_customer_id,
         'OrderEarn',
@@ -850,7 +941,8 @@ BEGIN
         v_effective_summary,
         v_effective_scanned,
         v_effective_note,
-        COALESCE(p_cashier_name, 'كاشير')
+        COALESCE(p_cashier_name, 'كاشير'),
+        v_idem
     );
 
     -- 4. Build notification message & persist in customer's inbox
@@ -1006,9 +1098,9 @@ REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM PU
 REVOKE ALL ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) FROM anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.reset_roma_customer_password(BIGINT, TEXT) TO service_role;
 
-REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) FROM PUBLIC;
-REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) FROM anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT) TO service_role;
+REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT, TEXT, BOOLEAN) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT, TEXT, BOOLEAN) FROM anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.award_loyalty_for_order(BIGINT, NUMERIC, BIGINT, INT, TEXT, BIGINT, JSONB, TEXT, TIMESTAMPTZ, TEXT, TEXT, BOOLEAN) TO service_role;
 
 REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.adjust_roma_customer_balance(BIGINT, INT, INT, TEXT, TEXT) FROM anon, authenticated;

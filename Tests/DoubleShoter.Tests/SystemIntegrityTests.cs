@@ -580,6 +580,94 @@ namespace DoubleShoter.Tests
             DatabaseHelper.InitializeDatabase();
             Assert.Equal(19.0, DatabaseHelper.GetProducts(includeArchived: false).First(p => p.Id == brownie.Id).Price, 2);
         }
+
+        [Fact]
+        public void OrderLoyaltyRegistry_PersistsAcrossReload_AndPreservesManualBaselineBeforeDetach()
+        {
+            var t1 = DatabaseHelper.GetTables().First(t => t.Number == 15);
+            var activeOrder = DatabaseHelper.OpenTable(t1.Id, 1);
+
+            var t2 = DatabaseHelper.GetTables().First(t => t.Number == 16);
+            var closedOrder = DatabaseHelper.OpenTable(t2.Id, 1);
+            DatabaseHelper.CancelActiveOrderAndFreeTable(t2.Id, closedOrder.Id);
+
+            var customer = new LoyaltyCustomer { Id = 802, FullName = "سارة", CardCode = "RM-802002" };
+            var reward = new CustomerReward { Id = 77, CustomerId = 802, Title = "خصم 5", RewardType = "FixedDiscount", RewardValue = 5, Status = "Available" };
+
+            OrderLoyaltyRegistry.Attach(activeOrder.Id, customer, reward, manualDiscountBaseline: 12.0);
+            OrderLoyaltyRegistry.Attach(closedOrder.Id, customer, null, manualDiscountBaseline: 3.0);
+
+            // Simulate app restart by reloading strictly from SQLite
+            OrderLoyaltyRegistry.ReloadFromDatabaseForTests();
+
+            var restored = OrderLoyaltyRegistry.GetAttachments(activeOrder.Id);
+            Assert.Single(restored);
+            Assert.Equal(802, restored[0].Customer.Id);
+            Assert.Equal(77, restored[0].SelectedReward?.Id);
+            Assert.Equal(12.0, OrderLoyaltyRegistry.GetManualDiscountBaseline(activeOrder.Id), 2);
+
+            // Closed/cancelled order must be pruned on reload
+            Assert.False(OrderLoyaltyRegistry.HasAttachments(closedOrder.Id));
+        }
+
+        [Fact]
+        public void PendingLoyaltyAwardsQueue_StoresIdempotentlyInSqlite_AndDefersDebtPointsUntilInvoicePaid()
+        {
+            int debtorId = DatabaseHelper.AddDebtor("مدين الولاء", "0591112233");
+            DatabaseHelper.OpenShift(1, 0);
+            var shift = DatabaseHelper.GetActiveShift()!;
+
+            var table = DatabaseHelper.GetTables().First(t => t.Number == 17);
+            var order = DatabaseHelper.OpenTable(table.Id, 1);
+            var items = new List<OrderItem>
+            {
+                new OrderItem { ProductId = 1, NameAr = "لاتيه", Price = 50.0, Quantity = 1 }
+            };
+            DatabaseHelper.UpdateActiveOrderItems(order.Id, items, 50.0, 0, "");
+
+            var deferred = new List<DeferredDebtLoyaltyEntry>
+            {
+                new DeferredDebtLoyaltyEntry
+                {
+                    CustomerId = 901,
+                    FullName = "خالد",
+                    CardCode = "RM-901001",
+                    ShareTotal = 50.0,
+                    TableNumber = 17,
+                    Items = items,
+                    ScannedAtIso = DateTimeOffset.UtcNow.ToString("o")
+                }
+            };
+            string deferredJson = JsonSerializer.Serialize(deferred);
+
+            // Close as Debt -> ZERO earn rows queued while unpaid
+            DatabaseHelper.CloseTableAndPay(table.Id, order.Id, "Debt", 1, debtorId, "دين اختبار", deferredJson);
+            var afterCheckout = DatabaseHelper.GetPendingLoyaltyAwards();
+            Assert.DoesNotContain(afterCheckout, a => !a.RedeemOnly && a.CustomerId == 901);
+
+            var debt = DatabaseHelper.GetDebtsByDebtor(debtorId).Single();
+
+            // Partial payment (20 of 50) -> still Pending, ZERO earn rows
+            DatabaseHelper.RecordDebtPayment(debtorId, debt.Id, 20.0, "Cash", "دفعة أولى", shift.Id);
+            var afterPartial = DatabaseHelper.GetPendingLoyaltyAwards();
+            Assert.DoesNotContain(afterPartial, a => !a.RedeemOnly && a.CustomerId == 901);
+
+            // Final payment (30 of 50) -> Paid, EXACTLY ONE earn row atomically enqueued!
+            DatabaseHelper.RecordDebtPayment(debtorId, debt.Id, 30.0, "Cash", "سداد كامل", shift.Id);
+            var afterPaid = DatabaseHelper.GetPendingLoyaltyAwards()
+                .Where(a => !a.RedeemOnly && a.CustomerId == 901)
+                .ToList();
+            Assert.Single(afterPaid);
+            Assert.Equal(50.0, afterPaid[0].OrderTotal, 2);
+            Assert.Equal($"debtpaid_{debt.Id}_cust_901", afterPaid[0].IdempotencyKey);
+
+            // Enqueueing same idempotencyKey again must NOT create duplicates
+            DatabaseHelper.EnqueuePendingLoyaltyAward(afterPaid[0]);
+            var afterDup = DatabaseHelper.GetPendingLoyaltyAwards()
+                .Where(a => a.IdempotencyKey == afterPaid[0].IdempotencyKey)
+                .ToList();
+            Assert.Single(afterDup);
+        }
     }
 
     public class AutoUpdateServiceTests : IDisposable
@@ -1383,6 +1471,63 @@ namespace DoubleShoter.Tests
             Assert.True(fail1 > healthyDelay);
             Assert.True(fail2 >= fail1);
             Assert.Equal(60_000, fail10);
+        }
+
+        [Fact]
+        public void SplitBillFinancialMath_WithCustomerGiftAndManualBaseline_NeverLeaksRemainingDiscount()
+        {
+            var customerA = new DoubleShoter.Models.LoyaltyCustomer
+            {
+                Id = 801,
+                FullName = "أحمد",
+                CardCode = "RM-801001"
+            };
+            var gift15 = new DoubleShoter.Models.CustomerReward
+            {
+                Id = 55,
+                CustomerId = 801,
+                Title = "كاسة مجانية",
+                RewardType = "FreeDrink",
+                RewardValue = 15.0,
+                Status = "Available"
+            };
+            var attA = new DoubleShoter.Models.OrderLoyaltyAttachment
+            {
+                Customer = customerA,
+                SelectedReward = gift15
+            };
+
+            // Case 1: 100 ILS order (20 + 80), Customer A pays 20 with 15 gift, 0 remaining cards, 0 manual baseline
+            var withGift = DoubleShoter.Views.SplitBillDialog.CalculateItemSplitFinancials(
+                rawPaid: 20.0,
+                rawAll: 100.0,
+                originalOrderTotal: 85.0,
+                manualDiscountBaseline: 0.0,
+                splitCustomer: attA,
+                splitReward: gift15,
+                remainingTableAttachments: Array.Empty<DoubleShoter.Models.OrderLoyaltyAttachment>());
+
+            Assert.Equal(15.0, withGift.PaidDiscount, 2);
+            Assert.Equal(5.0, withGift.PaidTotal, 2);
+            Assert.Equal(0.0, withGift.RemainingManualBaseline, 2);
+            Assert.Equal(0.0, withGift.RemainingDiscount, 2);
+            Assert.Equal(80.0, withGift.RemainingTotal, 2);
+
+            // Case 2: 100 ILS order with 10 ILS manual baseline and NO cards: paying 20 gets proportional 2 discount
+            var manualOnly = DoubleShoter.Views.SplitBillDialog.CalculateItemSplitFinancials(
+                rawPaid: 20.0,
+                rawAll: 100.0,
+                originalOrderTotal: 90.0,
+                manualDiscountBaseline: 10.0,
+                splitCustomer: null,
+                splitReward: null,
+                remainingTableAttachments: Array.Empty<DoubleShoter.Models.OrderLoyaltyAttachment>());
+
+            Assert.Equal(2.0, manualOnly.PaidDiscount, 2);
+            Assert.Equal(18.0, manualOnly.PaidTotal, 2);
+            Assert.Equal(8.0, manualOnly.RemainingManualBaseline, 2);
+            Assert.Equal(8.0, manualOnly.RemainingDiscount, 2);
+            Assert.Equal(72.0, manualOnly.RemainingTotal, 2);
         }
     }
 }

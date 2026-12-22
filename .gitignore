@@ -70,6 +70,8 @@ ROMA_MENU_PHOTOS/
 roma_cafe_backup*.json
 [Tt]emp/
 [Tt]mp/
+.temp/
+supabase/.temp/
 
 # OS generated files
 Thumbs.db

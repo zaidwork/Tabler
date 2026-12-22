@@ -2,26 +2,128 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
+using DoubleShoter.DataAccess;
 using DoubleShoter.Models;
 
 namespace DoubleShoter.Helpers
 {
     /// <summary>
-    /// Thread-safe application-wide registry of ROMA Club customer cards attached to open POS orders.
-    /// - Survives navigation between POSView, LoyaltyView, AdminView, and ReportsView.
+    /// Thread-safe, SQLite-persistent registry of ROMA Club customer cards attached to open POS orders.
+    /// - Survives navigation AND full app restarts (persisted in app_meta).
     /// - Supports attaching MULTIPLE customer cards to the same table/order cleanly.
     /// - Tracks the cashier's manual discount baseline separately from dynamic VIP auto-discounts &amp; rewards.
     /// </summary>
     public static class OrderLoyaltyRegistry
     {
+        private const string MetaKey = "active_order_loyalty_registry_v1";
+
         public sealed class OrderLoyaltyState
         {
             public double ManualDiscountBaseline { get; set; }
             public List<OrderLoyaltyAttachment> Attachments { get; } = new();
         }
 
+        private sealed class PersistedRegistryState
+        {
+            public double ManualDiscountBaseline { get; set; }
+            public List<OrderLoyaltyAttachment> Attachments { get; set; } = new();
+        }
+
         private static readonly ConcurrentDictionary<int, OrderLoyaltyState> _states = new();
         private static readonly object _syncLock = new();
+        private static bool _hydrated = false;
+
+        private static void EnsureHydratedLocked()
+        {
+            if (_hydrated) return;
+            _hydrated = true;
+            LoadFromDatabaseLocked();
+        }
+
+        private static void LoadFromDatabaseLocked()
+        {
+            _states.Clear();
+            try
+            {
+                string? raw = DatabaseHelper.GetAppMetaValue(MetaKey);
+                if (string.IsNullOrWhiteSpace(raw)) return;
+
+                var parsed = JsonSerializer.Deserialize<Dictionary<int, PersistedRegistryState>>(raw);
+                if (parsed == null || parsed.Count == 0) return;
+
+                var activeOrderIds = DatabaseHelper.GetActiveOrderIds();
+                bool pruned = false;
+
+                foreach (var kv in parsed)
+                {
+                    if (!activeOrderIds.Contains(kv.Key) || kv.Value?.Attachments == null || kv.Value.Attachments.Count == 0)
+                    {
+                        pruned = true;
+                        continue;
+                    }
+
+                    var st = new OrderLoyaltyState
+                    {
+                        ManualDiscountBaseline = Math.Max(0, Math.Round(kv.Value.ManualDiscountBaseline, 2))
+                    };
+                    st.Attachments.AddRange(kv.Value.Attachments.Where(a => a?.Customer != null && a.Customer.Id > 0));
+                    if (st.Attachments.Count > 0)
+                    {
+                        _states[kv.Key] = st;
+                    }
+                    else
+                    {
+                        pruned = true;
+                    }
+                }
+
+                if (pruned)
+                {
+                    PersistLocked();
+                }
+            }
+            catch
+            {
+                // Corrupt registry metadata must never block POS startup
+            }
+        }
+
+        private static void PersistLocked()
+        {
+            try
+            {
+                var snapshot = new Dictionary<int, PersistedRegistryState>();
+                foreach (var kv in _states)
+                {
+                    if (kv.Value.Attachments.Count == 0) continue;
+                    snapshot[kv.Key] = new PersistedRegistryState
+                    {
+                        ManualDiscountBaseline = kv.Value.ManualDiscountBaseline,
+                        Attachments = kv.Value.Attachments.ToList()
+                    };
+                }
+
+                string json = snapshot.Count > 0 ? JsonSerializer.Serialize(snapshot) : string.Empty;
+                DatabaseHelper.SetAppMetaValue(MetaKey, json);
+            }
+            catch
+            {
+                // Best-effort persistence
+            }
+        }
+
+        /// <summary>
+        /// Clears the in-memory cache and reloads strictly from SQLite (simulating an app restart in tests).
+        /// </summary>
+        public static void ReloadFromDatabaseForTests()
+        {
+            lock (_syncLock)
+            {
+                _hydrated = true;
+                LoadFromDatabaseLocked();
+            }
+        }
 
         public static void Attach(int orderId, LoyaltyCustomer customer, CustomerReward? reward, double manualDiscountBaseline)
         {
@@ -29,6 +131,7 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 var state = _states.GetOrAdd(orderId, _ => new OrderLoyaltyState
                 {
                     ManualDiscountBaseline = Math.Max(0, Math.Round(manualDiscountBaseline, 2))
@@ -49,6 +152,8 @@ namespace DoubleShoter.Helpers
                         ScannedAt = DateTimeOffset.UtcNow
                     });
                 }
+
+                PersistLocked();
             }
         }
 
@@ -58,11 +163,16 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 if (!_states.TryGetValue(orderId, out var state)) return false;
                 int removed = state.Attachments.RemoveAll(a => a.Customer.Id == customerId);
                 if (state.Attachments.Count == 0)
                 {
                     _states.TryRemove(orderId, out _);
+                }
+                if (removed > 0)
+                {
+                    PersistLocked();
                 }
                 return removed > 0;
             }
@@ -74,8 +184,10 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 if (_states.TryRemove(orderId, out var state))
                 {
+                    PersistLocked();
                     return state.Attachments.ToList();
                 }
                 return new List<OrderLoyaltyAttachment>();
@@ -88,6 +200,7 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 return _states.TryGetValue(orderId, out var state)
                     ? state.Attachments.ToList()
                     : new List<OrderLoyaltyAttachment>();
@@ -100,6 +213,7 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 return _states.TryGetValue(orderId, out var state) && state.Attachments.Count > 0;
             }
         }
@@ -110,6 +224,7 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 return _states.TryGetValue(orderId, out var state) ? state.ManualDiscountBaseline : 0;
             }
         }
@@ -120,9 +235,11 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 if (_states.TryGetValue(orderId, out var state))
                 {
                     state.ManualDiscountBaseline = Math.Max(0, Math.Round(manualDiscount, 2));
+                    PersistLocked();
                 }
             }
         }
@@ -137,6 +254,7 @@ namespace DoubleShoter.Helpers
 
             lock (_syncLock)
             {
+                EnsureHydratedLocked();
                 if (!_states.TryRemove(sourceOrderId, out var sourceState) || sourceState.Attachments.Count == 0)
                 {
                     return;
@@ -155,6 +273,8 @@ namespace DoubleShoter.Helpers
                         targetState.Attachments.Add(att);
                     }
                 }
+
+                PersistLocked();
             }
         }
 
